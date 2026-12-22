@@ -18,7 +18,7 @@ struct VOBSmithApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Add DVD Folder…") {
+                Button("Add DVD Folder or ISO…") {
                     appState.openFolderPicker()
                 }
                 .keyboardShortcut("o", modifiers: .command)

@@ -35,9 +35,9 @@ struct ContentView: View {
                 Button {
                     appState.openFolderPicker()
                 } label: {
-                    Label("Add DVD Folder", systemImage: "folder.badge.plus")
+                    Label("Add DVD / ISO", systemImage: "folder.badge.plus")
                 }
-                .help("Open one or more DVD / VIDEO_TS folders (⌘O)")
+                .help("Open one or more DVD / VIDEO_TS folders or .iso/.img disc images (⌘O)")
 
                 if queueManager.isProcessing, let active = queueManager.activeJob {
                     Button {
@@ -77,7 +77,7 @@ struct ContentView: View {
         List(selection: $appState.sidebarSelection) {
             Section {
                 if appState.sources.isEmpty {
-                    Text("Drop VIDEO_TS folders here")
+                    Text("Drop VIDEO_TS folders or .iso files here")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
@@ -205,12 +205,12 @@ struct ContentView: View {
         ContentUnavailableView {
             Label("Welcome to VOBSmith", systemImage: "opticaldisc")
         } description: {
-            Text("Drag and drop one or more VIDEO_TS folders here to preview titles live and queue HEVC or AVC encodes.")
+            Text("Drag and drop VIDEO_TS folders or .iso/.img disc images here to preview titles live and queue HEVC, AVC, or AV1 encodes.")
         } actions: {
             Button {
                 appState.openFolderPicker()
             } label: {
-                Label("Add DVD Folder…", systemImage: "folder.badge.plus")
+                Label("Add DVD Folder or ISO…", systemImage: "folder.badge.plus")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -232,7 +232,9 @@ struct ContentView: View {
                 guard let data = item as? Data,
                       let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
                 var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                let isSupportedImage = DVDSource.supportedImageExtensions.contains(url.pathExtension.lowercased())
+                if exists && (isDir.boolValue || isSupportedImage) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         appState.addFolders([url])
                     }

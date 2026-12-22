@@ -245,10 +245,12 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
 }
 
 struct DVDSource: Identifiable, Hashable, Codable, Sendable {
+    static let supportedImageExtensions: Set<String> = ["iso", "img"]
+
     let id: UUID
-    /// Path to the `VIDEO_TS` folder (or its parent folder containing `VIDEO_TS`).
+    /// Path to a `VIDEO_TS` folder, its parent folder, or an `.iso` / `.img` DVD disc image.
     let folderURL: URL
-    /// Display name derived from the DVD folder name.
+    /// Display name derived from the DVD folder or disc image filename.
     var displayName: String
     var titles: [DVDTitle]
     var settings: EncodeSettings
@@ -269,8 +271,10 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
         if let displayName {
             self.displayName = displayName
         } else {
-            // If user dropped the VIDEO_TS folder itself, use its parent folder name.
-            if folderURL.lastPathComponent.uppercased() == "VIDEO_TS" {
+            let ext = folderURL.pathExtension.lowercased()
+            if Self.supportedImageExtensions.contains(ext) {
+                self.displayName = folderURL.deletingPathExtension().lastPathComponent
+            } else if folderURL.lastPathComponent.uppercased() == "VIDEO_TS" {
                 self.displayName = folderURL.deletingLastPathComponent().lastPathComponent
             } else {
                 self.displayName = folderURL.lastPathComponent
@@ -282,8 +286,15 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
         self.scanError = scanError
     }
 
-    /// Returns the actual path to pass to HandBrakeCLI / mpv `--dvd-device`.
+    var isDiscImage: Bool {
+        Self.supportedImageExtensions.contains(folderURL.pathExtension.lowercased())
+    }
+
+    /// Returns the actual path to pass to HandBrakeCLI / mpv / libdvdread.
     var dvdDevicePath: String {
+        if isDiscImage {
+            return folderURL.path
+        }
         let videoTS = folderURL.appendingPathComponent("VIDEO_TS")
         if FileManager.default.fileExists(atPath: videoTS.path) {
             return folderURL.path

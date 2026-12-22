@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import UniformTypeIdentifiers
 
 enum SidebarSelection: Hashable {
     case dvd(UUID)
@@ -145,10 +146,16 @@ final class AppState: ObservableObject {
 
     func openFolderPicker() {
         let panel = NSOpenPanel()
-        panel.title = "Select DVD or VIDEO_TS Folder(s)"
+        panel.title = "Select DVD Folder(s) or ISO/IMG Disc Images"
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
+        var types: [UTType] = []
+        if let iso = UTType(filenameExtension: "iso") { types.append(iso) }
+        if let img = UTType(filenameExtension: "img") { types.append(img) }
+        if !types.isEmpty {
+            panel.allowedContentTypes = types
+        }
         if panel.runModal() == .OK {
             addFolders(panel.urls)
         }
