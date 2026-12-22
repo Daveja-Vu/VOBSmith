@@ -11,9 +11,9 @@ BUNDLE_DEPS="${BUNDLE_DEPS:-0}"
 
 echo "==> Building $APP_NAME ($VERSION) in release mode..."
 cd "$ROOT_DIR"
-swift build -c release --build-system native --disable-index-store
+swift build -c release --disable-index-store
 
-BIN_PATH="$(swift build -c release --build-system native --show-bin-path)/$APP_NAME"
+BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Error: Built executable not found at $BIN_PATH"
     exit 1
@@ -67,11 +67,23 @@ EOF
 
 if [[ "$BUNDLE_DEPS" == "1" ]]; then
     echo "==> Bundling Homebrew dylibs (libmpv, libdvdread) & HandBrakeCLI..."
+    if [[ -x "/opt/homebrew/bin/HandBrakeCLI" ]]; then
+        cp -L "/opt/homebrew/bin/HandBrakeCLI" "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI"
+        chmod +x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI"
+    fi
+
     if command -v dylibbundler >/dev/null 2>&1; then
-        dylibbundler -od -b \
+        dylibbundler -of -cd -b \
             -x "$APP_BUNDLE/Contents/MacOS/$APP_NAME" \
             -d "$APP_BUNDLE/Contents/Frameworks" \
             -p "@executable_path/../Frameworks/"
+
+        if [[ -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" ]]; then
+            dylibbundler -of -cd -b \
+                -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" \
+                -d "$APP_BUNDLE/Contents/Frameworks" \
+                -p "@executable_path/../../Frameworks/"
+        fi
     else
         echo "Warning: dylibbundler not installed (brew install dylibbundler). Copying direct dylibs only."
         for lib in /opt/homebrew/lib/libmpv.2.dylib /opt/homebrew/lib/libdvdread.8.dylib; do
@@ -79,11 +91,6 @@ if [[ "$BUNDLE_DEPS" == "1" ]]; then
                 cp -L "$lib" "$APP_BUNDLE/Contents/Frameworks/"
             fi
         done
-    fi
-
-    if [[ -x "/opt/homebrew/bin/HandBrakeCLI" ]]; then
-        cp -L "/opt/homebrew/bin/HandBrakeCLI" "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI"
-        chmod +x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI"
     fi
 fi
 

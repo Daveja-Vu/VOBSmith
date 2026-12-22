@@ -1,0 +1,78 @@
+name: Build & Release macOS DMG
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version string (e.g. 0.1.0)'
+        required: false
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew update
+          brew install handbrake mpv dylibbundler
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${{ github.event.inputs.version || '0.1.0' }}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Building VOBSmith version $VER"
+
+      - name: Build VOBSmith.app and DMG (bundled dependencies)
+        env:
+          VOBSMITH_VERSION: ${{ steps.version.outputs.version }}
+          BUNDLE_DEPS: "1"
+        run: |
+          chmod +x scripts/build_app.sh scripts/package_dmg.sh
+          ./scripts/package_dmg.sh
+          codesign --verify --deep --strict dist/VOBSmith.app
+          ls -lh "dist/VOBSmith-${VOBSMITH_VERSION}.dmg"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOBSmith-${{ steps.version.outputs.version }}-macOS-arm64
+          path: dist/VOBSmith-${{ steps.version.outputs.version }}.dmg
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cat << 'EOF' > release_notes.md
+          ## VOBSmith ${{ github.ref_name }} (macOS Apple Silicon)
+
+          ### Installation
+          1. Download `VOBSmith-${{ steps.version.outputs.version }}.dmg` and drag **VOBSmith.app** into `/Applications`.
+          2. Because this build is ad-hoc signed rather than Apple Developer ID notarized, remove the macOS quarantine attribute in Terminal before first launch:
+             ```bash
+             xattr -cr /Applications/VOBSmith.app
+             ```
+          3. *(Optional)* Install `ffmpeg` via Homebrew (`brew install ffmpeg`) to enable automatic interlace detection.
+          EOF
+
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/VOBSmith-${VERSION}.dmg" \
+            --title "VOBSmith ${GITHUB_REF_NAME}" \
+            --notes-file release_notes.md \
+            --generate-notes
