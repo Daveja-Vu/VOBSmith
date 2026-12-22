@@ -41,7 +41,8 @@ let package = Package(
                 .linkedFramework("OpenGL"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
-                .linkedFramework("Vision")
+                .linkedFramework("Vision"),
+                .linkedFramework("UserNotifications")
             ]
         )
     ]

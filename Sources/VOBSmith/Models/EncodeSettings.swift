@@ -265,6 +265,8 @@ struct EncodeSettings: Hashable, Codable, Sendable {
     var createDVDSubfolder: Bool = true
     var autoStartQueue: Bool = false
     var overwritePolicy: OverwritePolicy = .ask
+    var notifyOnQueueComplete: Bool = true
+    var playSoundOnComplete: Bool = true
     var outputDirectoryPath: String = EncodeSettings.defaultOutputDirectory
 
     init() {}
@@ -290,6 +292,8 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         createDVDSubfolder = try c.decodeIfPresent(Bool.self, forKey: .createDVDSubfolder) ?? true
         autoStartQueue = try c.decodeIfPresent(Bool.self, forKey: .autoStartQueue) ?? false
         overwritePolicy = try c.decodeIfPresent(OverwritePolicy.self, forKey: .overwritePolicy) ?? .ask
+        notifyOnQueueComplete = try c.decodeIfPresent(Bool.self, forKey: .notifyOnQueueComplete) ?? true
+        playSoundOnComplete = try c.decodeIfPresent(Bool.self, forKey: .playSoundOnComplete) ?? true
         outputDirectoryPath = try c.decodeIfPresent(String.self, forKey: .outputDirectoryPath) ?? EncodeSettings.defaultOutputDirectory
     }
 
@@ -361,6 +365,106 @@ struct EncodeSettings: Hashable, Codable, Sendable {
             .appendingPathComponent("VOBSmith")
             .path
     }
+}
+
+struct EncodePreset: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    var name: String
+    var isBuiltIn: Bool
+    var settings: EncodeSettings
+
+    init(id: UUID = UUID(), name: String, isBuiltIn: Bool = false, settings: EncodeSettings) {
+        self.id = id
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+        self.settings = settings
+    }
+
+    /// Applies this preset's encoding parameters while preserving the user's output folder and workflow preferences.
+    func applied(preserving base: EncodeSettings) -> EncodeSettings {
+        var result = settings
+        result.outputDirectoryPath = base.outputDirectoryPath
+        result.createDVDSubfolder = base.createDVDSubfolder
+        result.autoStartQueue = base.autoStartQueue
+        result.overwritePolicy = base.overwritePolicy
+        result.notifyOnQueueComplete = base.notifyOnQueueComplete
+        result.playSoundOnComplete = base.playSoundOnComplete
+        return result
+    }
+
+    static let builtInPresets: [EncodePreset] = {
+        var archivalHEVC = EncodeSettings()
+        archivalHEVC.videoCodec = .hevc
+        archivalHEVC.encoderBackend = .hardware
+        archivalHEVC.use10Bit = true
+        archivalHEVC.videoQuality = 62
+        archivalHEVC.container = .mkv
+        archivalHEVC.deinterlaceMode = .bwdifBob
+        archivalHEVC.audioCodec = .aac
+        archivalHEVC.audioBitrateKbps = 256
+        archivalHEVC.cropMode = .auto
+
+        var compactAV1 = EncodeSettings()
+        compactAV1.videoCodec = .av1
+        compactAV1.encoderBackend = .software
+        compactAV1.use10Bit = true
+        compactAV1.softwareQualityRF = 24
+        compactAV1.softwarePreset = .fast
+        compactAV1.container = .mkv
+        compactAV1.deinterlaceMode = .bwdifBob
+        compactAV1.audioCodec = .aac
+        compactAV1.audioBitrateKbps = 192
+        compactAV1.cropMode = .auto
+
+        var compatMP4 = EncodeSettings()
+        compatMP4.videoCodec = .avc
+        compatMP4.encoderBackend = .hardware
+        compatMP4.use10Bit = false
+        compatMP4.videoQuality = 62
+        compatMP4.container = .mp4
+        compatMP4.deinterlaceMode = .bwdifBob
+        compatMP4.audioCodec = .aac
+        compatMP4.audioBitrateKbps = 192
+        compatMP4.cropMode = .auto
+
+        var losslessAudio = EncodeSettings()
+        losslessAudio.videoCodec = .hevc
+        losslessAudio.encoderBackend = .hardware
+        losslessAudio.use10Bit = true
+        losslessAudio.videoQuality = 65
+        losslessAudio.container = .mkv
+        losslessAudio.deinterlaceMode = .bwdifBob
+        losslessAudio.audioCodec = .passthrough
+        losslessAudio.includeAllAudioTracks = true
+        losslessAudio.cropMode = .none
+
+        return [
+            EncodePreset(
+                id: UUID(uuidString: "11111111-1111-1111-1111-111111111101")!,
+                name: "Archival HEVC 10-bit (Hardware)",
+                isBuiltIn: true,
+                settings: archivalHEVC
+            ),
+            EncodePreset(
+                id: UUID(uuidString: "11111111-1111-1111-1111-111111111102")!,
+                name: "Compact AV1 10-bit (SVT-AV1)",
+                isBuiltIn: true,
+                settings: compactAV1
+            ),
+            EncodePreset(
+                id: UUID(uuidString: "11111111-1111-1111-1111-111111111103")!,
+                name: "Compatible H.264 MP4 (Hardware)",
+                isBuiltIn: true,
+                settings: compatMP4
+            ),
+            EncodePreset(
+                id: UUID(uuidString: "11111111-1111-1111-1111-111111111104")!,
+                name: "Full Frame + Original Audio (MKV)",
+                isBuiltIn: true,
+                settings: losslessAudio
+            )
+        ]
+    }()
 }
 
 enum JobStatus: String, Codable, Sendable {

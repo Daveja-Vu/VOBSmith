@@ -75,6 +75,22 @@ struct QueueView: View {
             .padding(.vertical, 12)
             .background(.bar)
 
+            if queueManager.isProcessing && queueManager.batchTotalCount > 1 {
+                HStack(spacing: 10) {
+                    Text("Batch Progress")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ProgressView(value: queueManager.overallBatchProgress)
+                        .progressViewStyle(.linear)
+                    Text("\(queueManager.batchCompletedCount)/\(queueManager.batchTotalCount) • \(Int((queueManager.overallBatchProgress * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.quaternary.opacity(0.35))
+            }
+
             Divider()
 
             if queueManager.jobs.isEmpty {

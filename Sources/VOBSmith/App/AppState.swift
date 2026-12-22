@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
     @Published var hideExactDuplicates: Bool = true
     @Published var titleSortOrder: TitleSortOrder = .titleNumber
     @Published var defaultSettings: EncodeSettings = EncodeSettings()
+    @Published var customPresets: [EncodePreset] = []
     @Published var statusBanner: String?
     @Published var isPlayerFullScreen: Bool = false
     @Published var mergeSessionID: UUID = UUID()
@@ -27,6 +28,7 @@ final class AppState: ObservableObject {
     let queueManager = EncodeQueueManager()
 
     private let settingsKey = "VOBSmith.DefaultEncodeSettings"
+    private let customPresetsKey = "VOBSmith.CustomEncodePresets"
     private let titleSortOrderKey = "VOBSmith.DefaultTitleSortOrder"
     private let minDurationKey = "VOBSmith.MinDurationFilterSeconds"
     private let hideShortTitlesKey = "VOBSmith.HideShortTitles"
@@ -42,6 +44,12 @@ final class AppState: ObservableObject {
            let saved = try? JSONDecoder().decode(EncodeSettings.self, from: data) {
             self.defaultSettings = saved
         }
+        if let presetData = defaults.data(forKey: customPresetsKey),
+           let savedPresets = try? JSONDecoder().decode([EncodePreset].self, from: presetData) {
+            self.customPresets = savedPresets
+        }
+        self.queueManager.notifyOnComplete = self.defaultSettings.notifyOnQueueComplete
+        self.queueManager.playSoundOnComplete = self.defaultSettings.playSoundOnComplete
         if let rawSort = defaults.string(forKey: titleSortOrderKey),
            let sort = TitleSortOrder(rawValue: rawSort) {
             self.titleSortOrder = sort
@@ -127,8 +135,54 @@ final class AppState: ObservableObject {
     }
 
     func saveDefaultSettings() {
+        queueManager.notifyOnComplete = defaultSettings.notifyOnQueueComplete
+        queueManager.playSoundOnComplete = defaultSettings.playSoundOnComplete
         if let data = try? JSONEncoder().encode(defaultSettings) {
             UserDefaults.standard.set(data, forKey: settingsKey)
+        }
+    }
+
+    var allPresets: [EncodePreset] {
+        EncodePreset.builtInPresets + customPresets
+    }
+
+    func saveCustomPreset(name: String, from settings: EncodeSettings) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let idx = customPresets.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            customPresets[idx].settings = settings
+        } else {
+            customPresets.append(EncodePreset(name: trimmed, isBuiltIn: false, settings: settings))
+        }
+        persistCustomPresets()
+        statusBanner = "Saved preset \"\(trimmed)\"."
+    }
+
+    func deleteCustomPreset(_ id: UUID) {
+        customPresets.removeAll { $0.id == id }
+        persistCustomPresets()
+    }
+
+    func promptAndSaveCustomPreset(from settings: EncodeSettings) {
+        let alert = NSAlert()
+        alert.messageText = "Save Encode Preset"
+        alert.informativeText = "Enter a name for this encode preset:"
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "e.g. My Archival Profile"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            saveCustomPreset(name: field.stringValue, from: settings)
+        }
+    }
+
+    private func persistCustomPresets() {
+        if let data = try? JSONEncoder().encode(customPresets) {
+            UserDefaults.standard.set(data, forKey: customPresetsKey)
         }
     }
 

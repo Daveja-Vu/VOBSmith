@@ -232,12 +232,54 @@ struct EncodeSettingsPanel: View {
                 }
             }
         } header: {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Video")
                 Spacer()
                 Text(dvd.settings.encoderSummaryBadge)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
+
+                Menu {
+                    Section("Built-In Presets") {
+                        ForEach(EncodePreset.builtInPresets) { preset in
+                            Button(preset.name) {
+                                dvd.settings = preset.applied(preserving: dvd.settings)
+                            }
+                        }
+                    }
+
+                    if !appState.customPresets.isEmpty {
+                        Section("Custom Presets") {
+                            ForEach(appState.customPresets) { preset in
+                                Button(preset.name) {
+                                    dvd.settings = preset.applied(preserving: dvd.settings)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button("Save Current as Preset…") {
+                        appState.promptAndSaveCustomPreset(from: dvd.settings)
+                    }
+
+                    if !appState.customPresets.isEmpty {
+                        Menu("Delete Custom Preset") {
+                            ForEach(appState.customPresets) { preset in
+                                Button(preset.name, role: .destructive) {
+                                    appState.deleteCustomPreset(preset.id)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Presets", systemImage: "sparkles.rectangle.stack")
+                        .font(.caption)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Apply or save a named encode preset")
             }
         } footer: {
             if !dvd.settings.supportsHardwareEncoding {

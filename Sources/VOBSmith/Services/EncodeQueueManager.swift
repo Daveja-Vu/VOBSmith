@@ -1,14 +1,22 @@
 import Foundation
+import AppKit
+import UserNotifications
 
 @MainActor
 final class EncodeQueueManager: ObservableObject {
     @Published var jobs: [QueueJob] = []
     @Published var isProcessing: Bool = false
     @Published var isPaused: Bool = false
+    @Published var batchCompletedCount: Int = 0
+    @Published var batchTotalCount: Int = 0
+
+    var notifyOnComplete: Bool = true
+    var playSoundOnComplete: Bool = true
 
     private var activeProcess: Process?
     private var activeJobID: UUID?
     private var sleepActivity: NSObjectProtocol?
+    private var batchFailedCount: Int = 0
     private let queueFileURL: URL
 
     init() {
@@ -33,9 +41,23 @@ final class EncodeQueueManager: ObservableObject {
         return jobs.first { $0.id == activeJobID }
     }
 
+    var remainingCount: Int {
+        jobs.filter { $0.status == .queued || $0.status == .encoding }.count
+    }
+
+    var overallBatchProgress: Double {
+        guard batchTotalCount > 0 else { return 0 }
+        let activeProg = activeJob?.progress ?? 0
+        return min(max((Double(batchCompletedCount) + activeProg) / Double(batchTotalCount), 0.0), 1.0)
+    }
+
     func enqueue(_ newJobs: [QueueJob], autoStart: Bool = true) {
         jobs.append(contentsOf: newJobs)
+        if isProcessing {
+            batchTotalCount += newJobs.count
+        }
         saveQueue()
+        updateDockBadge()
         if autoStart && !isProcessing && !isPaused {
             startNextIfNeeded()
         }
@@ -156,11 +178,26 @@ final class EncodeQueueManager: ObservableObject {
             return
         }
         guard let nextIdx = jobs.firstIndex(where: { $0.status == .queued }) else {
+            let wasProcessing = isProcessing
             isProcessing = false
             activeJobID = nil
             endSleepPrevention()
+            updateDockBadge()
             saveQueue()
+            if wasProcessing && (batchCompletedCount > 0 || batchFailedCount > 0) {
+                deliverCompletionAlert(completed: batchCompletedCount, failed: batchFailedCount)
+            }
+            batchCompletedCount = 0
+            batchFailedCount = 0
+            batchTotalCount = 0
             return
+        }
+
+        if !isProcessing {
+            batchCompletedCount = 0
+            batchFailedCount = 0
+            batchTotalCount = jobs.filter { $0.status == .queued }.count
+            requestNotificationAuthorizationIfNeeded()
         }
 
         guard let hbPath = BinaryLocator.findHandBrakeCLI() else {
@@ -169,11 +206,13 @@ final class EncodeQueueManager: ObservableObject {
             saveQueue()
             isProcessing = false
             endSleepPrevention()
+            updateDockBadge()
             return
         }
 
         isProcessing = true
         beginSleepPrevention()
+        updateDockBadge()
 
         // Safety net: if a file appeared on disk after queueing and overwrite wasn't explicitly approved,
         // auto-number the output filename so we never silently clobber an existing file.
@@ -467,9 +506,11 @@ final class EncodeQueueManager: ObservableObject {
                         self.jobs[idx].progress = 1.0
                         self.jobs[idx].etaSeconds = 0
                         self.jobs[idx].completedAt = Date()
+                        self.batchCompletedCount += 1
                     } else {
                         self.jobs[idx].status = .failed
                         self.jobs[idx].completedAt = Date()
+                        self.batchFailedCount += 1
                         let lastLine = self.jobs[idx].logTail
                             .split(separator: "\n")
                             .last
@@ -727,10 +768,12 @@ final class EncodeQueueManager: ObservableObject {
                 jobs[idx].progress = 1.0
                 jobs[idx].etaSeconds = 0
                 jobs[idx].completedAt = Date()
+                batchCompletedCount += 1
             } else {
                 jobs[idx].status = .failed
                 jobs[idx].errorMessage = errorMessage
                 jobs[idx].completedAt = Date()
+                batchFailedCount += 1
             }
         }
         saveQueue()
@@ -935,6 +978,35 @@ final class EncodeQueueManager: ObservableObject {
             try? fm.removeItem(at: dest)
             try? fm.copyItem(at: track.fileURL, to: dest)
         }
+    }
+
+    // MARK: - Dock Badge & Completion Notifications
+
+    private func updateDockBadge() {
+        let count = remainingCount
+        NSApp.dockTile.badgeLabel = (isProcessing && count > 0) ? "\(count)" : nil
+    }
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        guard notifyOnComplete, Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func deliverCompletionAlert(completed: Int, failed: Int) {
+        if playSoundOnComplete {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+        guard notifyOnComplete, Bundle.main.bundleIdentifier != nil else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "VOBSmith Queue Complete"
+        if failed == 0 {
+            content.body = "Finished encoding \(completed) file\(completed == 1 ? "" : "s")."
+        } else {
+            content.body = "Finished with \(completed) completed and \(failed) failed."
+        }
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
     // MARK: - Sleep Prevention

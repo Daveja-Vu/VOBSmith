@@ -169,6 +169,11 @@ struct AppSettingsView: View {
                 }
             }
 
+            Section("Notifications") {
+                Toggle("Notify When Encode Queue Finishes", isOn: $appState.defaultSettings.notifyOnQueueComplete)
+                Toggle("Play Sound When Queue Finishes", isOn: $appState.defaultSettings.playSoundOnComplete)
+            }
+
             Section("External Tools") {
                 LabeledContent("HandBrakeCLI") {
                     HStack(spacing: 6) {
@@ -206,7 +211,7 @@ struct AppSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
+        .frame(width: 520, height: 680)
         .onChange(of: appState.defaultSettings) { _, _ in
             appState.saveDefaultSettings()
         }
