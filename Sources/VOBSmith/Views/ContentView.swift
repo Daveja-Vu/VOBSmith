@@ -245,15 +245,10 @@ struct ContentView: View {
     }
 }
 
-@MainActor
-private final class DVDWorkspaceState: ObservableObject {
-    @Published var isMergeSheetPresented = false
-}
-
 struct DVDWorkspaceView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.openWindow) private var openWindow
     @Binding var dvd: DVDSource
-    @StateObject private var workspaceState = DVDWorkspaceState()
 
     private func bindingForTitle(id: UUID) -> Binding<DVDTitle>? {
         guard let initial = dvd.titles.first(where: { $0.id == id }) else {
@@ -451,7 +446,9 @@ struct DVDWorkspaceView: View {
                     .disabled(checkedCount == 0 || dvd.isScanning)
 
                     Button {
-                        workspaceState.isMergeSheetPresented = true
+                        let checked = appState.visibleTitles(for: dvd).filter(\.isSelected)
+                        appState.prepareMergeSession(for: dvd, titles: checked)
+                        openWindow(id: "merge-titles")
                     } label: {
                         Label("Merge Checked into One File…", systemImage: "film.stack")
                             .frame(maxWidth: .infinity)
@@ -464,13 +461,6 @@ struct DVDWorkspaceView: View {
                 .padding(12)
                 .background(.bar)
             }
-        }
-        .sheet(isPresented: $workspaceState.isMergeSheetPresented) {
-            let checked = appState.visibleTitles(for: dvd).filter(\.isSelected)
-            MergeTitlesSheet(dvd: dvd, titles: checked) {
-                workspaceState.isMergeSheetPresented = false
-            }
-            .environmentObject(appState)
         }
     }
 }

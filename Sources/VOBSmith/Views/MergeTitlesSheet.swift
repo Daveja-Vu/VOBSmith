@@ -57,6 +57,31 @@ private final class MergeSheetState: ObservableObject {
     }
 }
 
+struct MergeTitlesWindowHost: View {
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let dvdID = appState.mergeSessionDVDID,
+           let dvd = appState.sources.first(where: { $0.id == dvdID }),
+           appState.mergeSessionTitles.count >= 2 {
+            MergeTitlesSheet(
+                dvd: dvd,
+                titles: appState.mergeSessionTitles,
+                onDismiss: { dismiss() }
+            )
+            .id(appState.mergeSessionID)
+        } else {
+            ContentUnavailableView(
+                "No Titles Selected to Merge",
+                systemImage: "film.stack",
+                description: Text("Check 2 or more titles in the main window and click \"Merge Checked into One File…\".")
+            )
+            .frame(minWidth: 480, minHeight: 320)
+        }
+    }
+}
+
 struct MergeTitlesSheet: View {
     @EnvironmentObject var appState: AppState
     let dvd: DVDSource
@@ -282,6 +307,6 @@ struct MergeTitlesSheet: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
-        .frame(width: 640, height: 560)
+        .frame(minWidth: 560, idealWidth: 700, maxWidth: .infinity, minHeight: 460, idealHeight: 660, maxHeight: .infinity)
     }
 }

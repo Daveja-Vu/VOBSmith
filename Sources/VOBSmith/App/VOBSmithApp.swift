@@ -34,5 +34,11 @@ struct VOBSmithApp: App {
             AppSettingsView()
                 .environmentObject(appState)
         }
+
+        Window("Merge Titles", id: "merge-titles") {
+            MergeTitlesWindowHost()
+                .environmentObject(appState)
+        }
+        .defaultSize(width: 700, height: 660)
     }
 }

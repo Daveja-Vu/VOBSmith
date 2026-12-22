@@ -19,6 +19,9 @@ final class AppState: ObservableObject {
     @Published var defaultSettings: EncodeSettings = EncodeSettings()
     @Published var statusBanner: String?
     @Published var isPlayerFullScreen: Bool = false
+    @Published var mergeSessionID: UUID = UUID()
+    @Published var mergeSessionDVDID: UUID?
+    @Published var mergeSessionTitles: [DVDTitle] = []
 
     let player = MPVPlayerController()
     let queueManager = EncodeQueueManager()
@@ -341,6 +344,12 @@ final class AppState: ObservableObject {
             titleLabel: "\(dvd.displayName) — Title \(title.index)",
             autoPlay: shouldPlay
         )
+    }
+
+    func prepareMergeSession(for dvd: DVDSource, titles: [DVDTitle]) {
+        mergeSessionDVDID = dvd.id
+        mergeSessionTitles = titles
+        mergeSessionID = UUID()
     }
 
     @discardableResult
