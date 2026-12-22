@@ -13,7 +13,7 @@ A native macOS SwiftUI application for browsing unencrypted `VIDEO_TS` DVD folde
   - Double-click the video to expand to full-screen (`Esc` to exit), scrub the timeline, step frame-by-frame, jump between chapters with a live current-chapter indicator, switch audio tracks, toggle live VobSub subtitles (`CC`), and toggle **Deinterlace** live.
   - **Automatic Interlace Detection:** Samples 3 points per title via `ffmpeg -vf idet` in the background and automatically sets progressive titles to **Off (Progressive)**.
 - **Flexible Video, Audio & Subtitle Encoding:**
-  - **Video:** **HEVC (H.265)** or **AVC (H.264)**, **Hardware (Apple VideoToolbox)** or **Software (x265/x264)**, 10-bit or 8-bit, with backend-appropriate Constant Quality (`Q` / `RF`) and software presets.
+  - **Video:** **HEVC (H.265)**, **AVC (H.264)**, or **AV1 (SVT-AV1)**, **Hardware (Apple VideoToolbox)** or **Software (x265/x264/SVT-AV1)**, 10-bit or 8-bit, with backend-appropriate Constant Quality (`Q` / `RF`) and software presets.
   - **Deinterlacing:** `BWDIF Bob (2× FPS)`, `Decomb Bob (Selective 2×)`, or `Off (Progressive)` — configurable per DVD with per-title overrides.
   - **Subtitles:** `None`, **Convert to Text (OCR)** via native macOS Apple Vision (`VNRecognizeTextRequest` → UTF-8 `.srt`), or **Pass Through (VobSub)**, filtered by your preferred subtitle language.
   - **Container & Audio:** MKV or MP4, CoreAudio AAC or Passthrough, with internal chapter markers preserved.

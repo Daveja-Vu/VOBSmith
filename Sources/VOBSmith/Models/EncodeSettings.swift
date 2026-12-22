@@ -26,6 +26,7 @@ enum ContainerFormat: String, Codable, Sendable, CaseIterable, Identifiable {
 enum VideoCodec: String, Codable, Sendable, CaseIterable, Identifiable {
     case hevc = "hevc"
     case avc = "avc"
+    case av1 = "av1"
 
     var id: String { rawValue }
 
@@ -33,6 +34,7 @@ enum VideoCodec: String, Codable, Sendable, CaseIterable, Identifiable {
         switch self {
         case .hevc: return "HEVC (H.265)"
         case .avc: return "AVC (H.264)"
+        case .av1: return "AV1"
         }
     }
 
@@ -40,6 +42,7 @@ enum VideoCodec: String, Codable, Sendable, CaseIterable, Identifiable {
         switch self {
         case .hevc: return "HEVC"
         case .avc: return "AVC"
+        case .av1: return "AV1"
         }
     }
 }
@@ -83,6 +86,18 @@ enum SoftwareEncoderPreset: String, Codable, Sendable, CaseIterable, Identifiabl
         case .medium: return "Medium"
         case .slow: return "Slow"
         case .slower: return "Slower"
+        }
+    }
+
+    /// Numeric preset value for HandBrakeCLI's `svt_av1` / `svt_av1_10bit` encoders.
+    var svtAV1Preset: String {
+        switch self {
+        case .veryfast: return "8"
+        case .faster: return "7"
+        case .fast: return "6"
+        case .medium: return "5"
+        case .slow: return "4"
+        case .slower: return "3"
         }
     }
 }
@@ -240,17 +255,30 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         outputDirectoryPath = try c.decodeIfPresent(String.self, forKey: .outputDirectoryPath) ?? EncodeSettings.defaultOutputDirectory
     }
 
+    /// Apple VideoToolbox does not support hardware AV1 encoding.
+    var supportsHardwareEncoding: Bool {
+        videoCodec != .av1
+    }
+
+    var effectiveEncoderBackend: VideoEncoderBackend {
+        supportsHardwareEncoding ? encoderBackend : .software
+    }
+
     /// VideoToolbox H.264 only supports 8-bit encoding.
     var supports10Bit: Bool {
-        !(videoCodec == .avc && encoderBackend == .hardware)
+        !(videoCodec == .avc && effectiveEncoderBackend == .hardware)
     }
 
     var effective10Bit: Bool {
         use10Bit && supports10Bit
     }
 
+    var effectiveEncoderPreset: String {
+        videoCodec == .av1 ? softwarePreset.svtAV1Preset : softwarePreset.rawValue
+    }
+
     var handBrakeVideoEncoder: String {
-        switch (videoCodec, encoderBackend, effective10Bit) {
+        switch (videoCodec, effectiveEncoderBackend, effective10Bit) {
         case (.hevc, .hardware, true):  return "vt_h265_10bit"
         case (.hevc, .hardware, false): return "vt_h265"
         case (.hevc, .software, true):  return "x265_10bit"
@@ -258,18 +286,20 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         case (.avc, .hardware, _):      return "vt_h264"
         case (.avc, .software, true):   return "x264_10bit"
         case (.avc, .software, false):  return "x264"
+        case (.av1, _, true):           return "svt_av1_10bit"
+        case (.av1, _, false):          return "svt_av1"
         }
     }
 
     var effectiveQualityValue: Int {
-        switch encoderBackend {
+        switch effectiveEncoderBackend {
         case .hardware: return videoQuality
         case .software: return softwareQualityRF
         }
     }
 
     var qualityShortLabel: String {
-        switch encoderBackend {
+        switch effectiveEncoderBackend {
         case .hardware: return "Q\(videoQuality)"
         case .software: return "RF \(softwareQualityRF)"
         }
@@ -278,10 +308,11 @@ struct EncodeSettings: Hashable, Codable, Sendable {
     var encoderSummaryBadge: String {
         let depth = effective10Bit ? "10-bit" : "8-bit"
         let backend: String
-        switch (videoCodec, encoderBackend) {
+        switch (videoCodec, effectiveEncoderBackend) {
         case (_, .hardware):      backend = "VideoToolbox"
         case (.hevc, .software):  backend = "x265"
         case (.avc, .software):   backend = "x264"
+        case (.av1, _):           backend = "SVT-AV1"
         }
         return "\(videoCodec.shortLabel) \(depth) • \(backend)"
     }

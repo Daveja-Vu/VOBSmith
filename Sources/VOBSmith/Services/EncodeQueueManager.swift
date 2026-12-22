@@ -257,8 +257,8 @@ final class EncodeQueueManager: ObservableObject {
             "--json"
         ]
 
-        if job.settings.encoderBackend == .software {
-            args.append(contentsOf: ["--encoder-preset", job.settings.softwarePreset.rawValue])
+        if job.settings.effectiveEncoderBackend == .software {
+            args.append(contentsOf: ["--encoder-preset", job.settings.effectiveEncoderPreset])
         }
 
         // Deinterlacing & frame rate

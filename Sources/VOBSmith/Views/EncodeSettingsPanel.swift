@@ -113,11 +113,15 @@ struct EncodeSettingsPanel: View {
             }
             .pickerStyle(.segmented)
 
-            Picker("Encoder", selection: $dvd.settings.encoderBackend) {
+            Picker("Encoder", selection: Binding(
+                get: { dvd.settings.effectiveEncoderBackend },
+                set: { dvd.settings.encoderBackend = $0 }
+            )) {
                 Text("Hardware").tag(VideoEncoderBackend.hardware)
                 Text("Software").tag(VideoEncoderBackend.software)
             }
             .pickerStyle(.segmented)
+            .disabled(!dvd.settings.supportsHardwareEncoding)
 
             Toggle("10-bit Color", isOn: Binding(
                 get: { dvd.settings.effective10Bit },
@@ -125,7 +129,7 @@ struct EncodeSettingsPanel: View {
             ))
             .disabled(!dvd.settings.supports10Bit)
 
-            if dvd.settings.encoderBackend == .software {
+            if dvd.settings.effectiveEncoderBackend == .software {
                 Picker("Preset", selection: $dvd.settings.softwarePreset) {
                     ForEach(SoftwareEncoderPreset.allCases) { preset in
                         Text(preset.displayName).tag(preset)
@@ -133,7 +137,7 @@ struct EncodeSettingsPanel: View {
                 }
             }
 
-            if dvd.settings.encoderBackend == .hardware {
+            if dvd.settings.effectiveEncoderBackend == .hardware {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Quality")
@@ -172,7 +176,7 @@ struct EncodeSettingsPanel: View {
                             get: { Double(dvd.settings.softwareQualityRF) },
                             set: { dvd.settings.softwareQualityRF = Int($0.rounded()) }
                         ),
-                        in: 14...28,
+                        in: dvd.settings.videoCodec == .av1 ? 14...36 : 14...28,
                         step: 1
                     )
                     HStack {
@@ -193,7 +197,9 @@ struct EncodeSettingsPanel: View {
                     .foregroundStyle(.secondary)
             }
         } footer: {
-            if !dvd.settings.supports10Bit {
+            if !dvd.settings.supportsHardwareEncoding {
+                Text("AV1 uses SVT-AV1 software encoding (Apple VideoToolbox does not support hardware AV1 encoding).")
+            } else if !dvd.settings.supports10Bit {
                 Text("VideoToolbox H.264 supports 8-bit encoding only.")
             }
         }

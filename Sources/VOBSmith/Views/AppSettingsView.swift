@@ -38,16 +38,20 @@ struct AppSettingsView: View {
             Section("Video Defaults") {
                 Picker("Video Codec", selection: $appState.defaultSettings.videoCodec) {
                     ForEach(VideoCodec.allCases) { codec in
-                        Text(codec.displayName).tag(codec)
+                        Text(codec.shortLabel).tag(codec)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                Picker("Encoder", selection: $appState.defaultSettings.encoderBackend) {
+                Picker("Encoder", selection: Binding(
+                    get: { appState.defaultSettings.effectiveEncoderBackend },
+                    set: { appState.defaultSettings.encoderBackend = $0 }
+                )) {
                     Text("Hardware").tag(VideoEncoderBackend.hardware)
                     Text("Software").tag(VideoEncoderBackend.software)
                 }
                 .pickerStyle(.segmented)
+                .disabled(!appState.defaultSettings.supportsHardwareEncoding)
 
                 Toggle("10-bit Color", isOn: Binding(
                     get: { appState.defaultSettings.effective10Bit },
@@ -55,7 +59,7 @@ struct AppSettingsView: View {
                 ))
                 .disabled(!appState.defaultSettings.supports10Bit)
 
-                if appState.defaultSettings.encoderBackend == .hardware {
+                if appState.defaultSettings.effectiveEncoderBackend == .hardware {
                     Stepper(
                         "Default Quality: Q \(appState.defaultSettings.videoQuality)",
                         value: $appState.defaultSettings.videoQuality,
@@ -70,7 +74,7 @@ struct AppSettingsView: View {
                     Stepper(
                         "Default Quality: RF \(appState.defaultSettings.softwareQualityRF)",
                         value: $appState.defaultSettings.softwareQualityRF,
-                        in: 14...28
+                        in: appState.defaultSettings.videoCodec == .av1 ? 14...36 : 14...28
                     )
                 }
 
