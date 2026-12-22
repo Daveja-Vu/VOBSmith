@@ -134,7 +134,8 @@ struct TitlePreviewPanel: View {
                     Image(systemName: "gobackward.10")
                 }
                 .disabled(!player.isLoaded)
-                .help("Back 10 seconds")
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .help("Back 10 seconds (←)")
 
                 Button {
                     player.stepFrame(forward: false)
@@ -142,7 +143,8 @@ struct TitlePreviewPanel: View {
                     Image(systemName: "backward.frame")
                 }
                 .disabled(!player.isLoaded)
-                .help("Step back 1 frame")
+                .keyboardShortcut(",", modifiers: [])
+                .help("Step back 1 frame (,)")
 
                 Button {
                     player.togglePlayPause()
@@ -153,6 +155,7 @@ struct TitlePreviewPanel: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!player.isLoaded)
                 .keyboardShortcut(.space, modifiers: [])
+                .help("Play / Pause (Space)")
 
                 Button {
                     player.stepFrame(forward: true)
@@ -160,7 +163,8 @@ struct TitlePreviewPanel: View {
                     Image(systemName: "forward.frame")
                 }
                 .disabled(!player.isLoaded)
-                .help("Step forward 1 frame")
+                .keyboardShortcut(".", modifiers: [])
+                .help("Step forward 1 frame (.)")
 
                 Button {
                     player.seekRelative(10)
@@ -168,7 +172,8 @@ struct TitlePreviewPanel: View {
                     Image(systemName: "goforward.10")
                 }
                 .disabled(!player.isLoaded)
-                .help("Forward 10 seconds")
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .help("Forward 10 seconds (→)")
 
                 Button {
                     player.setMuted(!player.isMuted)
