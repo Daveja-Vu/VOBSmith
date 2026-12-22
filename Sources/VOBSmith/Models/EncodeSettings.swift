@@ -1,0 +1,388 @@
+import Foundation
+
+enum ContainerFormat: String, Codable, Sendable, CaseIterable, Identifiable {
+    case mkv = "mkv"
+    case mp4 = "mp4"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .mkv: return "MKV (.mkv)"
+        case .mp4: return "MP4 (.mp4)"
+        }
+    }
+
+    var handBrakeFormat: String {
+        switch self {
+        case .mkv: return "av_mkv"
+        case .mp4: return "av_mp4"
+        }
+    }
+
+    var fileExtension: String { rawValue }
+}
+
+enum VideoCodec: String, Codable, Sendable, CaseIterable, Identifiable {
+    case hevc = "hevc"
+    case avc = "avc"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .hevc: return "HEVC (H.265)"
+        case .avc: return "AVC (H.264)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .hevc: return "HEVC"
+        case .avc: return "AVC"
+        }
+    }
+}
+
+enum VideoEncoderBackend: String, Codable, Sendable, CaseIterable, Identifiable {
+    case hardware = "hardware"
+    case software = "software"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .hardware: return "Hardware (VideoToolbox)"
+        case .software: return "Software (CPU)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .hardware: return "VideoToolbox"
+        case .software: return "Software"
+        }
+    }
+}
+
+enum SoftwareEncoderPreset: String, Codable, Sendable, CaseIterable, Identifiable {
+    case veryfast = "veryfast"
+    case faster = "faster"
+    case fast = "fast"
+    case medium = "medium"
+    case slow = "slow"
+    case slower = "slower"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .veryfast: return "Very Fast"
+        case .faster: return "Faster"
+        case .fast: return "Fast"
+        case .medium: return "Medium"
+        case .slow: return "Slow"
+        case .slower: return "Slower"
+        }
+    }
+}
+
+enum DeinterlaceMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case bwdifBob = "bwdif_bob"
+    case decombBob = "decomb_bob"
+    case off = "off"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .bwdifBob: return "BWDIF Bob (2× FPS)"
+        case .decombBob: return "Decomb Bob (Selective 2×)"
+        case .off: return "Off (Progressive)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .bwdifBob: return "Bob 2×"
+        case .decombBob: return "Decomb 2×"
+        case .off: return "Off"
+        }
+    }
+}
+
+enum AudioCodecMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case aac = "ca_aac"
+    case passthrough = "copy"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .aac: return "AAC (CoreAudio)"
+        case .passthrough: return "Passthrough (Original)"
+        }
+    }
+}
+
+enum SubtitleMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case none = "none"
+    case ocrSRT = "ocr_srt"
+    case passthroughAll = "passthrough_all"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .none: return "None"
+        case .ocrSRT: return "Convert to Text (OCR)"
+        case .passthroughAll: return "Pass Through (VobSub)"
+        }
+    }
+}
+
+enum SubtitleLanguageFilter: String, Codable, Sendable, CaseIterable, Identifiable {
+    case english = "eng"
+    case all = "all"
+    case french = "fra"
+    case german = "deu"
+    case spanish = "spa"
+    case portuguese = "por"
+    case italian = "ita"
+    case japanese = "jpn"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .english: return "English"
+        case .all: return "All Languages"
+        case .french: return "French"
+        case .german: return "German"
+        case .spanish: return "Spanish"
+        case .portuguese: return "Portuguese"
+        case .italian: return "Italian"
+        case .japanese: return "Japanese"
+        }
+    }
+
+    func filterTracks(_ tracks: [DVDSubtitleTrack]) -> [DVDSubtitleTrack] {
+        guard !tracks.isEmpty else { return [] }
+        if self == .all { return tracks }
+
+        let matched = tracks.filter { Self.isoCode(for: $0.language) == self.rawValue }
+        if !matched.isEmpty {
+            return matched
+        }
+
+        // If the disc didn't tag any subtitle languages (all "Unknown"), fall back to Track 1.
+        let allUntagged = tracks.allSatisfy { Self.isoCode(for: $0.language) == "und" }
+        if allUntagged, let first = tracks.first {
+            return [first]
+        }
+        return []
+    }
+
+    static func isoCode(for raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("english") || lower == "eng" || lower == "en" { return "eng" }
+        if lower.contains("fran") || lower.contains("french") || lower == "fra" || lower == "fre" { return "fra" }
+        if lower.contains("deutsch") || lower.contains("german") || lower == "deu" || lower == "ger" { return "deu" }
+        if lower.contains("espa") || lower.contains("spanish") || lower == "spa" { return "spa" }
+        if lower.contains("portug") || lower == "por" { return "por" }
+        if lower.contains("ital") || lower == "ita" { return "ita" }
+        if lower.contains("日本") || lower.contains("japan") || lower == "jpn" { return "jpn" }
+        if lower.contains("中文") || lower.contains("chin") || lower == "zho" || lower == "chi" { return "zho" }
+        if lower.contains("한국") || lower.contains("korean") || lower == "kor" { return "kor" }
+        return "und"
+    }
+}
+
+struct EncodeSettings: Hashable, Codable, Sendable {
+    var container: ContainerFormat = .mkv
+    var videoCodec: VideoCodec = .hevc
+    var encoderBackend: VideoEncoderBackend = .hardware
+    var use10Bit: Bool = true
+    /// VideoToolbox quality (0–100; higher = better; ~60–68 is high archival quality).
+    var videoQuality: Int = 62
+    /// Software x264/x265 Constant Quality RF (0–51; lower = better; ~18–22 is high quality).
+    var softwareQualityRF: Int = 20
+    var softwarePreset: SoftwareEncoderPreset = .medium
+    var deinterlaceMode: DeinterlaceMode = .bwdifBob
+    var audioCodec: AudioCodecMode = .aac
+    var audioBitrateKbps: Int = 256
+    var subtitleMode: SubtitleMode = .none
+    var subtitleLanguage: SubtitleLanguageFilter = .english
+    var preserveChapters: Bool = true
+    var createDVDSubfolder: Bool = true
+    var autoStartQueue: Bool = false
+    var outputDirectoryPath: String = EncodeSettings.defaultOutputDirectory
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        container = try c.decodeIfPresent(ContainerFormat.self, forKey: .container) ?? .mkv
+        videoCodec = try c.decodeIfPresent(VideoCodec.self, forKey: .videoCodec) ?? .hevc
+        encoderBackend = try c.decodeIfPresent(VideoEncoderBackend.self, forKey: .encoderBackend) ?? .hardware
+        use10Bit = try c.decodeIfPresent(Bool.self, forKey: .use10Bit) ?? true
+        videoQuality = try c.decodeIfPresent(Int.self, forKey: .videoQuality) ?? 62
+        softwareQualityRF = try c.decodeIfPresent(Int.self, forKey: .softwareQualityRF) ?? 20
+        softwarePreset = try c.decodeIfPresent(SoftwareEncoderPreset.self, forKey: .softwarePreset) ?? .medium
+        deinterlaceMode = try c.decodeIfPresent(DeinterlaceMode.self, forKey: .deinterlaceMode) ?? .bwdifBob
+        audioCodec = try c.decodeIfPresent(AudioCodecMode.self, forKey: .audioCodec) ?? .aac
+        audioBitrateKbps = try c.decodeIfPresent(Int.self, forKey: .audioBitrateKbps) ?? 256
+        subtitleMode = try c.decodeIfPresent(SubtitleMode.self, forKey: .subtitleMode) ?? .none
+        subtitleLanguage = try c.decodeIfPresent(SubtitleLanguageFilter.self, forKey: .subtitleLanguage) ?? .english
+        preserveChapters = try c.decodeIfPresent(Bool.self, forKey: .preserveChapters) ?? true
+        createDVDSubfolder = try c.decodeIfPresent(Bool.self, forKey: .createDVDSubfolder) ?? true
+        autoStartQueue = try c.decodeIfPresent(Bool.self, forKey: .autoStartQueue) ?? false
+        outputDirectoryPath = try c.decodeIfPresent(String.self, forKey: .outputDirectoryPath) ?? EncodeSettings.defaultOutputDirectory
+    }
+
+    /// VideoToolbox H.264 only supports 8-bit encoding.
+    var supports10Bit: Bool {
+        !(videoCodec == .avc && encoderBackend == .hardware)
+    }
+
+    var effective10Bit: Bool {
+        use10Bit && supports10Bit
+    }
+
+    var handBrakeVideoEncoder: String {
+        switch (videoCodec, encoderBackend, effective10Bit) {
+        case (.hevc, .hardware, true):  return "vt_h265_10bit"
+        case (.hevc, .hardware, false): return "vt_h265"
+        case (.hevc, .software, true):  return "x265_10bit"
+        case (.hevc, .software, false): return "x265"
+        case (.avc, .hardware, _):      return "vt_h264"
+        case (.avc, .software, true):   return "x264_10bit"
+        case (.avc, .software, false):  return "x264"
+        }
+    }
+
+    var effectiveQualityValue: Int {
+        switch encoderBackend {
+        case .hardware: return videoQuality
+        case .software: return softwareQualityRF
+        }
+    }
+
+    var qualityShortLabel: String {
+        switch encoderBackend {
+        case .hardware: return "Q\(videoQuality)"
+        case .software: return "RF \(softwareQualityRF)"
+        }
+    }
+
+    var encoderSummaryBadge: String {
+        let depth = effective10Bit ? "10-bit" : "8-bit"
+        let backend: String
+        switch (videoCodec, encoderBackend) {
+        case (_, .hardware):      backend = "VideoToolbox"
+        case (.hevc, .software):  backend = "x265"
+        case (.avc, .software):   backend = "x264"
+        }
+        return "\(videoCodec.shortLabel) \(depth) • \(backend)"
+    }
+
+    static var defaultOutputDirectory: String {
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+        return (movies ?? URL(fileURLWithPath: NSHomeDirectory()))
+            .appendingPathComponent("VOBSmith")
+            .path
+    }
+}
+
+enum JobStatus: String, Codable, Sendable {
+    case queued = "Queued"
+    case encoding = "Encoding"
+    case completed = "Completed"
+    case failed = "Failed"
+    case cancelled = "Cancelled"
+
+    var isTerminal: Bool {
+        self == .completed || self == .failed || self == .cancelled
+    }
+}
+
+struct QueueJob: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    let dvdName: String
+    let dvdDevicePath: String
+    let titleIndex: Int
+    let titleDurationSeconds: Double
+    let outputFilePath: String
+    let settings: EncodeSettings
+    let effectiveDeinterlace: DeinterlaceMode
+    let audioTrackNumber: Int?
+    let subtitleTracks: [DVDSubtitleTrack]
+
+    var status: JobStatus = .queued
+    var statusDetail: String? = nil
+    var progress: Double = 0.0
+    var currentFPS: Double = 0.0
+    var etaSeconds: Int = 0
+    var errorMessage: String?
+    var logTail: String = ""
+    var createdAt: Date = Date()
+    var startedAt: Date?
+    var completedAt: Date?
+
+    init(
+        id: UUID,
+        dvdName: String,
+        dvdDevicePath: String,
+        titleIndex: Int,
+        titleDurationSeconds: Double,
+        outputFilePath: String,
+        settings: EncodeSettings,
+        effectiveDeinterlace: DeinterlaceMode,
+        audioTrackNumber: Int?,
+        subtitleTracks: [DVDSubtitleTrack] = []
+    ) {
+        self.id = id
+        self.dvdName = dvdName
+        self.dvdDevicePath = dvdDevicePath
+        self.titleIndex = titleIndex
+        self.titleDurationSeconds = titleDurationSeconds
+        self.outputFilePath = outputFilePath
+        self.settings = settings
+        self.effectiveDeinterlace = effectiveDeinterlace
+        self.audioTrackNumber = audioTrackNumber
+        self.subtitleTracks = subtitleTracks
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        dvdName = try c.decode(String.self, forKey: .dvdName)
+        dvdDevicePath = try c.decode(String.self, forKey: .dvdDevicePath)
+        titleIndex = try c.decode(Int.self, forKey: .titleIndex)
+        titleDurationSeconds = try c.decode(Double.self, forKey: .titleDurationSeconds)
+        outputFilePath = try c.decode(String.self, forKey: .outputFilePath)
+        settings = try c.decode(EncodeSettings.self, forKey: .settings)
+        effectiveDeinterlace = try c.decode(DeinterlaceMode.self, forKey: .effectiveDeinterlace)
+        audioTrackNumber = try c.decodeIfPresent(Int.self, forKey: .audioTrackNumber)
+        subtitleTracks = try c.decodeIfPresent([DVDSubtitleTrack].self, forKey: .subtitleTracks) ?? []
+        status = try c.decodeIfPresent(JobStatus.self, forKey: .status) ?? .queued
+        statusDetail = try c.decodeIfPresent(String.self, forKey: .statusDetail)
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0.0
+        currentFPS = try c.decodeIfPresent(Double.self, forKey: .currentFPS) ?? 0.0
+        etaSeconds = try c.decodeIfPresent(Int.self, forKey: .etaSeconds) ?? 0
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        logTail = try c.decodeIfPresent(String.self, forKey: .logTail) ?? ""
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+    }
+
+    var outputFilename: String {
+        URL(fileURLWithPath: outputFilePath).lastPathComponent
+    }
+
+    var formattedETA: String {
+        guard etaSeconds > 0 else { return "--:--" }
+        return DVDChapter.formatTime(Double(etaSeconds))
+    }
+}

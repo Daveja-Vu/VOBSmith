@@ -1,0 +1,296 @@
+import Foundation
+
+/// Sort order for displaying a DVD's title list.
+enum TitleSortOrder: String, Codable, Sendable, CaseIterable, Identifiable {
+    case titleNumber = "title_number"
+    case discOrder = "disc_order"
+    case durationDescending = "duration_desc"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .titleNumber: return "Title Number"
+        case .discOrder: return "Disc Order (VTS / Sector)"
+        case .durationDescending: return "Duration (Longest First)"
+        }
+    }
+}
+
+/// Detected or user-inspected interlacing classification for a DVD title.
+enum InterlaceStatus: String, Codable, Sendable, CaseIterable {
+    case unknown = "Unknown"
+    case analyzing = "Checking…"
+    case interlaced = "Interlaced"
+    case progressive = "Progressive"
+    case mixed = "Mixed / Telecine"
+
+    var recommendedDeinterlace: DeinterlaceMode {
+        switch self {
+        case .interlaced:
+            return .bwdifBob
+        case .mixed:
+            return .decombBob
+        case .progressive:
+            return .off
+        case .unknown, .analyzing:
+            return .bwdifBob
+        }
+    }
+}
+
+struct DVDChapter: Identifiable, Hashable, Codable, Sendable {
+    let number: Int
+    let name: String
+    let durationSeconds: Double
+    let startTimeSeconds: Double
+
+    var id: Int { number }
+
+    var formattedDuration: String {
+        Self.formatTime(durationSeconds)
+    }
+
+    var formattedStart: String {
+        Self.formatTime(startTimeSeconds)
+    }
+
+    static func formatTime(_ totalSeconds: Double) -> String {
+        let secs = max(0, Int(totalSeconds.rounded()))
+        let h = secs / 3600
+        let m = (secs % 3600) / 60
+        let s = secs % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+struct DVDAudioTrack: Identifiable, Hashable, Codable, Sendable {
+    let trackNumber: Int
+    let language: String
+    let codec: String
+    let channelLayout: String
+    let description: String
+
+    var id: Int { trackNumber }
+
+    var displayLabel: String {
+        if !description.isEmpty {
+            return "Track \(trackNumber): \(description)"
+        }
+        return "Track \(trackNumber): \(language) (\(codec) \(channelLayout))"
+    }
+}
+
+struct DVDSubtitleTrack: Identifiable, Hashable, Codable, Sendable {
+    let trackNumber: Int
+    let language: String
+    let format: String
+    let description: String
+
+    var id: Int { trackNumber }
+
+    var displayLabel: String {
+        if !description.isEmpty {
+            return "Sub \(trackNumber): \(description)"
+        }
+        return "Sub \(trackNumber): \(language) (\(format))"
+    }
+}
+
+struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    /// 1-based DVD title index (matches HandBrakeCLI `-t` and mpv `dvd://<index-1>` or `dvd://<index>`).
+    let index: Int
+    let durationSeconds: Double
+    let width: Int
+    let height: Int
+    let parNum: Int
+    let parDen: Int
+    let frameRate: Double
+    let chapters: [DVDChapter]
+    let audioTracks: [DVDAudioTrack]
+    let subtitleTracks: [DVDSubtitleTrack]
+
+    /// Physical disc layout metadata (from libdvdread)
+    var vtsNumber: Int
+    var firstSector: UInt32
+    var lastSector: UInt32
+    var totalSectors: UInt64
+    /// If non-nil, this title has identical cell sector ranges to an earlier canonical title.
+    var duplicateOfTitleIndex: Int?
+    /// If non-nil, this title's cells are a strict subset of a larger canonical title in the same VTS.
+    var subsetOfTitleIndex: Int?
+
+    /// User selection & per-title overrides
+    var isSelected: Bool
+    var customOutputName: String
+    var interlaceStatus: InterlaceStatus
+    /// When `nil`, inherits the DVD's default deinterlace mode.
+    var deinterlaceOverride: DeinterlaceMode?
+    /// When `nil`, uses the title's first available audio track.
+    var selectedAudioTrackNumber: Int?
+
+    init(
+        id: UUID = UUID(),
+        index: Int,
+        durationSeconds: Double,
+        width: Int,
+        height: Int,
+        parNum: Int = 1,
+        parDen: Int = 1,
+        frameRate: Double = 29.97,
+        chapters: [DVDChapter] = [],
+        audioTracks: [DVDAudioTrack] = [],
+        subtitleTracks: [DVDSubtitleTrack] = [],
+        vtsNumber: Int = 0,
+        firstSector: UInt32 = 0,
+        lastSector: UInt32 = 0,
+        totalSectors: UInt64 = 0,
+        duplicateOfTitleIndex: Int? = nil,
+        subsetOfTitleIndex: Int? = nil,
+        isSelected: Bool = true,
+        customOutputName: String = "",
+        interlaceStatus: InterlaceStatus = .unknown,
+        deinterlaceOverride: DeinterlaceMode? = nil,
+        selectedAudioTrackNumber: Int? = nil
+    ) {
+        self.id = id
+        self.index = index
+        self.durationSeconds = durationSeconds
+        self.width = width
+        self.height = height
+        self.parNum = parNum
+        self.parDen = parDen
+        self.frameRate = frameRate
+        self.chapters = chapters
+        self.audioTracks = audioTracks
+        self.subtitleTracks = subtitleTracks
+        self.vtsNumber = vtsNumber
+        self.firstSector = firstSector
+        self.lastSector = lastSector
+        self.totalSectors = totalSectors
+        self.duplicateOfTitleIndex = duplicateOfTitleIndex
+        self.subsetOfTitleIndex = subsetOfTitleIndex
+        self.isSelected = isSelected
+        self.customOutputName = customOutputName
+        self.interlaceStatus = interlaceStatus
+        self.deinterlaceOverride = deinterlaceOverride
+        self.selectedAudioTrackNumber = selectedAudioTrackNumber
+    }
+
+    var effectiveAudioTrackNumber: Int? {
+        if let chosen = selectedAudioTrackNumber, audioTracks.contains(where: { $0.trackNumber == chosen }) {
+            return chosen
+        }
+        return audioTracks.first?.trackNumber
+    }
+
+    var formattedDuration: String {
+        DVDChapter.formatTime(durationSeconds)
+    }
+
+    var aspectRatioLabel: String {
+        guard height > 0, parDen > 0 else { return "\(width)×\(height)" }
+        let displayWidth = Double(width) * Double(parNum) / Double(parDen)
+        let ratio = displayWidth / Double(height)
+        if abs(ratio - (16.0 / 9.0)) < 0.12 {
+            return "16:9"
+        } else if abs(ratio - (4.0 / 3.0)) < 0.12 {
+            return "4:3"
+        }
+        return String(format: "%.2f:1", ratio)
+    }
+
+    var resolutionSummary: String {
+        "\(width)×\(height) (\(aspectRatioLabel)) • \(String(format: "%.2f", frameRate)) fps"
+    }
+
+    /// Chapters with sub-1.5s dummy/layer-break spacer cells filtered out (falls back to all chapters if none qualify).
+    var displayChapters: [DVDChapter] {
+        let meaningful = chapters.filter { $0.durationSeconds >= 1.5 }
+        return meaningful.isEmpty ? chapters : meaningful
+    }
+
+    /// Returns the 0-based index into `displayChapters` matching `time` seconds.
+    func currentDisplayChapterIndex(at time: Double) -> Int? {
+        let list = displayChapters
+        guard !list.isEmpty else { return nil }
+        var matched = 0
+        for (idx, ch) in list.enumerated() {
+            if time + 0.35 >= ch.startTimeSeconds {
+                matched = idx
+            } else {
+                break
+            }
+        }
+        return matched
+    }
+
+    func effectiveOutputBaseName(dvdName: String) -> String {
+        let trimmed = customOutputName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return Self.sanitizeFilename(trimmed)
+        }
+        return Self.sanitizeFilename(String(format: "%@ - Title %02d", dvdName, index))
+    }
+
+    static func sanitizeFilename(_ raw: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = raw.components(separatedBy: forbidden).joined(separator: "-")
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct DVDSource: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    /// Path to the `VIDEO_TS` folder (or its parent folder containing `VIDEO_TS`).
+    let folderURL: URL
+    /// Display name derived from the DVD folder name.
+    var displayName: String
+    var titles: [DVDTitle]
+    var settings: EncodeSettings
+    var isScanning: Bool
+    var scanError: String?
+
+    init(
+        id: UUID = UUID(),
+        folderURL: URL,
+        displayName: String? = nil,
+        titles: [DVDTitle] = [],
+        settings: EncodeSettings = EncodeSettings(),
+        isScanning: Bool = false,
+        scanError: String? = nil
+    ) {
+        self.id = id
+        self.folderURL = folderURL
+        if let displayName {
+            self.displayName = displayName
+        } else {
+            // If user dropped the VIDEO_TS folder itself, use its parent folder name.
+            if folderURL.lastPathComponent.uppercased() == "VIDEO_TS" {
+                self.displayName = folderURL.deletingLastPathComponent().lastPathComponent
+            } else {
+                self.displayName = folderURL.lastPathComponent
+            }
+        }
+        self.titles = titles
+        self.settings = settings
+        self.isScanning = isScanning
+        self.scanError = scanError
+    }
+
+    /// Returns the actual path to pass to HandBrakeCLI / mpv `--dvd-device`.
+    var dvdDevicePath: String {
+        let videoTS = folderURL.appendingPathComponent("VIDEO_TS")
+        if FileManager.default.fileExists(atPath: videoTS.path) {
+            return folderURL.path
+        }
+        if folderURL.lastPathComponent.uppercased() == "VIDEO_TS" {
+            return folderURL.deletingLastPathComponent().path
+        }
+        return folderURL.path
+    }
+}

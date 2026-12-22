@@ -1,0 +1,390 @@
+import Foundation
+import AppKit
+
+enum SidebarSelection: Hashable {
+    case dvd(UUID)
+    case queue
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var sources: [DVDSource] = []
+    @Published var sidebarSelection: SidebarSelection?
+    @Published var selectedTitleID: UUID?
+    @Published var minDurationFilterSeconds: Double = 15.0
+    @Published var hideShortTitles: Bool = true
+    @Published var hideExactDuplicates: Bool = true
+    @Published var titleSortOrder: TitleSortOrder = .titleNumber
+    @Published var defaultSettings: EncodeSettings = EncodeSettings()
+    @Published var statusBanner: String?
+    @Published var isPlayerFullScreen: Bool = false
+
+    let player = MPVPlayerController()
+    let queueManager = EncodeQueueManager()
+
+    private let settingsKey = "VOBSmith.DefaultEncodeSettings"
+    private let titleSortOrderKey = "VOBSmith.DefaultTitleSortOrder"
+    private let minDurationKey = "VOBSmith.MinDurationFilterSeconds"
+    private let hideShortTitlesKey = "VOBSmith.HideShortTitles"
+    private let hideDuplicatesKey = "VOBSmith.HideExactDuplicates"
+    private var lastPreviewKey: String?
+    private var didEnterNativeFullScreen = false
+    private var escapeKeyMonitor: Any?
+
+    init() {
+        signal(SIGPIPE, SIG_IGN)
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: settingsKey),
+           let saved = try? JSONDecoder().decode(EncodeSettings.self, from: data) {
+            self.defaultSettings = saved
+        }
+        if let rawSort = defaults.string(forKey: titleSortOrderKey),
+           let sort = TitleSortOrder(rawValue: rawSort) {
+            self.titleSortOrder = sort
+        }
+        if defaults.object(forKey: minDurationKey) != nil {
+            self.minDurationFilterSeconds = max(0, defaults.double(forKey: minDurationKey))
+        }
+        if defaults.object(forKey: hideShortTitlesKey) != nil {
+            self.hideShortTitles = defaults.bool(forKey: hideShortTitlesKey)
+        }
+        if defaults.object(forKey: hideDuplicatesKey) != nil {
+            self.hideExactDuplicates = defaults.bool(forKey: hideDuplicatesKey)
+        }
+    }
+
+    func saveTitleListPreferences() {
+        let defaults = UserDefaults.standard
+        defaults.set(titleSortOrder.rawValue, forKey: titleSortOrderKey)
+        defaults.set(minDurationFilterSeconds, forKey: minDurationKey)
+        defaults.set(hideShortTitles, forKey: hideShortTitlesKey)
+        defaults.set(hideExactDuplicates, forKey: hideDuplicatesKey)
+    }
+
+    func togglePlayerFullScreen() {
+        setPlayerFullScreen(!isPlayerFullScreen)
+    }
+
+    func setPlayerFullScreen(_ fullScreen: Bool) {
+        if fullScreen {
+            guard !isPlayerFullScreen else { return }
+            isPlayerFullScreen = true
+
+            if escapeKeyMonitor == nil {
+                escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    if event.keyCode == 53 { // Escape
+                        Task { @MainActor [weak self] in
+                            self?.setPlayerFullScreen(false)
+                        }
+                        return nil
+                    }
+                    return event
+                }
+            }
+
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow,
+               !window.styleMask.contains(.fullScreen) {
+                didEnterNativeFullScreen = true
+                // Let SwiftUI apply the full-window player layout before starting the Space transition.
+                DispatchQueue.main.async {
+                    window.toggleFullScreen(nil)
+                }
+            } else {
+                didEnterNativeFullScreen = false
+            }
+        } else {
+            if let monitor = escapeKeyMonitor {
+                NSEvent.removeMonitor(monitor)
+                escapeKeyMonitor = nil
+            }
+
+            if didEnterNativeFullScreen,
+               let window = NSApp.keyWindow ?? NSApp.mainWindow,
+               window.styleMask.contains(.fullScreen) {
+                // Keep the player expanded during the native full-screen exit animation so the
+                // video shrinks proportionally with the window; restore chrome in didExitFullScreen.
+                window.toggleFullScreen(nil)
+            } else {
+                didEnterNativeFullScreen = false
+                isPlayerFullScreen = false
+            }
+        }
+    }
+
+    func handleWindowDidExitNativeFullScreen() {
+        didEnterNativeFullScreen = false
+        if let monitor = escapeKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            escapeKeyMonitor = nil
+        }
+        if isPlayerFullScreen {
+            isPlayerFullScreen = false
+        }
+    }
+
+    func saveDefaultSettings() {
+        if let data = try? JSONEncoder().encode(defaultSettings) {
+            UserDefaults.standard.set(data, forKey: settingsKey)
+        }
+    }
+
+    var selectedDVDIndex: Int? {
+        guard case .dvd(let id) = sidebarSelection else { return nil }
+        return sources.firstIndex(where: { $0.id == id })
+    }
+
+    var selectedDVD: DVDSource? {
+        guard let idx = selectedDVDIndex else { return nil }
+        return sources[idx]
+    }
+
+    var selectedTitle: DVDTitle? {
+        guard let dvd = selectedDVD, let titleID = selectedTitleID else { return nil }
+        return dvd.titles.first(where: { $0.id == titleID })
+    }
+
+    func openFolderPicker() {
+        let panel = NSOpenPanel()
+        panel.title = "Select DVD or VIDEO_TS Folder(s)"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            addFolders(panel.urls)
+        }
+    }
+
+    func chooseOutputDirectory(for dvdID: UUID) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Output Folder"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            if let idx = sources.firstIndex(where: { $0.id == dvdID }) {
+                sources[idx].settings.outputDirectoryPath = url.path
+            }
+            defaultSettings.outputDirectoryPath = url.path
+            saveDefaultSettings()
+        }
+    }
+
+    func addFolders(_ urls: [URL]) {
+        for url in urls {
+            // Avoid duplicates by resolved device path
+            let candidate = DVDSource(folderURL: url, settings: defaultSettings, isScanning: true)
+            if let existing = sources.first(where: { $0.dvdDevicePath == candidate.dvdDevicePath }) {
+                sidebarSelection = .dvd(existing.id)
+                continue
+            }
+            sources.append(candidate)
+            sidebarSelection = .dvd(candidate.id)
+            scanSource(id: candidate.id)
+        }
+    }
+
+    func removeSource(_ id: UUID) {
+        if case .dvd(let activeID) = sidebarSelection, activeID == id {
+            player.stop()
+            lastPreviewKey = nil
+            selectedTitleID = nil
+            sidebarSelection = sources.first(where: { $0.id != id }).map { .dvd($0.id) } ?? .queue
+        }
+        sources.removeAll { $0.id == id }
+    }
+
+    func removeAllSources() {
+        player.stop()
+        lastPreviewKey = nil
+        selectedTitleID = nil
+        sources.removeAll()
+        if case .dvd = sidebarSelection {
+            sidebarSelection = nil
+        }
+    }
+
+    func scanSource(id: UUID) {
+        guard let idx = sources.firstIndex(where: { $0.id == id }) else { return }
+        let devicePath = sources[idx].dvdDevicePath
+        sources[idx].isScanning = true
+        sources[idx].scanError = nil
+
+        Task {
+            do {
+                let titles = try await DVDScanner.scan(dvdDevicePath: devicePath)
+                guard let currentIdx = self.sources.firstIndex(where: { $0.id == id }) else { return }
+                self.sources[currentIdx].titles = titles
+                self.sources[currentIdx].isScanning = false
+                if case .dvd(let activeID) = self.sidebarSelection, activeID == id {
+                    if let firstVisible = self.visibleTitles(for: self.sources[currentIdx]).first ?? titles.first {
+                        self.selectTitleForPreview(firstVisible, in: self.sources[currentIdx], autoPlay: false)
+                    }
+                }
+                self.detectInterlacing(for: id)
+            } catch {
+                guard let currentIdx = self.sources.firstIndex(where: { $0.id == id }) else { return }
+                self.sources[currentIdx].isScanning = false
+                self.sources[currentIdx].scanError = error.localizedDescription
+            }
+        }
+    }
+
+    func detectInterlacing(for dvdID: UUID) {
+        guard let idx = sources.firstIndex(where: { $0.id == dvdID }) else { return }
+        let devicePath = sources[idx].dvdDevicePath
+        let titleRefs = sources[idx].titles.map { ($0.id, $0.index) }
+        for tIdx in sources[idx].titles.indices {
+            sources[idx].titles[tIdx].interlaceStatus = .analyzing
+        }
+
+        Task {
+            for (titleID, titleIndex) in titleRefs {
+                // Stop early if the user removed this DVD source
+                guard self.sources.contains(where: { $0.id == dvdID }) else { return }
+
+                let detected = await InterlaceDetector.detect(
+                    dvdDevicePath: devicePath,
+                    titleIndex: titleIndex
+                )
+
+                guard let dvdIdx = self.sources.firstIndex(where: { $0.id == dvdID }),
+                      let tIdx = self.sources[dvdIdx].titles.firstIndex(where: { $0.id == titleID }) else {
+                    continue
+                }
+
+                self.sources[dvdIdx].titles[tIdx].interlaceStatus = detected
+
+                // Automatically set deinterlacing to Off for progressive titles (and Decomb Bob for mixed)
+                // unless the user has already manually set an override.
+                if self.sources[dvdIdx].titles[tIdx].deinterlaceOverride == nil {
+                    switch detected {
+                    case .progressive:
+                        self.sources[dvdIdx].titles[tIdx].deinterlaceOverride = .off
+                    case .mixed:
+                        self.sources[dvdIdx].titles[tIdx].deinterlaceOverride = .decombBob
+                    case .interlaced, .unknown, .analyzing:
+                        break
+                    }
+                }
+
+                // If this title is currently loaded in the preview player, sync live bob preview.
+                if self.selectedTitleID == titleID {
+                    let effective = self.sources[dvdIdx].titles[tIdx].deinterlaceOverride
+                        ?? self.sources[dvdIdx].settings.deinterlaceMode
+                    self.player.setDeinterlacePreview(effective != .off)
+                }
+            }
+        }
+    }
+
+    func visibleTitles(for dvd: DVDSource) -> [DVDTitle] {
+        var list = dvd.titles
+        if hideExactDuplicates {
+            let nonDups = list.filter { $0.duplicateOfTitleIndex == nil }
+            if !nonDups.isEmpty {
+                list = nonDups
+            }
+        }
+        if hideShortTitles {
+            let nonShort = list.filter { $0.durationSeconds >= minDurationFilterSeconds }
+            if !nonShort.isEmpty {
+                list = nonShort
+            }
+        }
+        switch titleSortOrder {
+        case .titleNumber:
+            return list.sorted { $0.index < $1.index }
+        case .discOrder:
+            return list.sorted { a, b in
+                if a.vtsNumber != b.vtsNumber {
+                    return a.vtsNumber < b.vtsNumber
+                }
+                if a.firstSector != b.firstSector {
+                    return a.firstSector < b.firstSector
+                }
+                if a.totalSectors != b.totalSectors {
+                    return a.totalSectors > b.totalSectors
+                }
+                return a.index < b.index
+            }
+        case .durationDescending:
+            return list.sorted { a, b in
+                if a.durationSeconds != b.durationSeconds {
+                    return a.durationSeconds > b.durationSeconds
+                }
+                return a.index < b.index
+            }
+        }
+    }
+
+    func selectTitleForPreview(_ title: DVDTitle, in dvd: DVDSource, autoPlay: Bool? = nil) {
+        if selectedTitleID != title.id {
+            selectedTitleID = title.id
+        }
+        let previewKey = "\(dvd.dvdDevicePath)#\(title.index)"
+        let effectiveDeinterlace = title.deinterlaceOverride ?? dvd.settings.deinterlaceMode
+        player.setDeinterlacePreview(effectiveDeinterlace != .off)
+        guard lastPreviewKey != previewKey else { return }
+        lastPreviewKey = previewKey
+        let shouldPlay = autoPlay ?? player.isPlaying
+        player.loadTitle(
+            dvdDevicePath: dvd.dvdDevicePath,
+            titleIndex: title.index,
+            titleLabel: "\(dvd.displayName) — Title \(title.index)",
+            autoPlay: shouldPlay
+        )
+    }
+
+    func enqueueSingleTitle(_ title: DVDTitle, for dvdID: UUID) {
+        guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
+        enqueueTitles([title], for: dvd)
+    }
+
+    func enqueueSelectedTitles(for dvdID: UUID) {
+        guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
+        let selected = visibleTitles(for: dvd).filter { $0.isSelected }
+        guard !selected.isEmpty else {
+            statusBanner = "Check at least one title to add to the queue."
+            return
+        }
+        enqueueTitles(selected, for: dvd)
+    }
+
+    private func enqueueTitles(_ titles: [DVDTitle], for dvd: DVDSource) {
+        let baseDir = URL(fileURLWithPath: dvd.settings.outputDirectoryPath)
+        let targetDir = dvd.settings.createDVDSubfolder
+            ? baseDir.appendingPathComponent(DVDTitle.sanitizeFilename(dvd.displayName), isDirectory: true)
+            : baseDir
+
+        let jobs: [QueueJob] = titles.map { title in
+            let baseName = title.effectiveOutputBaseName(dvdName: dvd.displayName)
+            let fileURL = targetDir.appendingPathComponent("\(baseName).\(dvd.settings.container.fileExtension)")
+            let deint = title.deinterlaceOverride ?? dvd.settings.deinterlaceMode
+            return QueueJob(
+                id: UUID(),
+                dvdName: dvd.displayName,
+                dvdDevicePath: dvd.dvdDevicePath,
+                titleIndex: title.index,
+                titleDurationSeconds: title.durationSeconds,
+                outputFilePath: fileURL.path,
+                settings: dvd.settings,
+                effectiveDeinterlace: deint,
+                audioTrackNumber: title.effectiveAudioTrackNumber,
+                subtitleTracks: title.subtitleTracks
+            )
+        }
+
+        let autoStart = defaultSettings.autoStartQueue
+        queueManager.enqueue(jobs, autoStart: autoStart)
+        if autoStart {
+            statusBanner = "Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") from \(dvd.displayName) to the queue."
+        } else {
+            statusBanner = "Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") to the queue (click Start Queue when ready)."
+        }
+        var updatedDefaults = dvd.settings
+        updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
+        defaultSettings = updatedDefaults
+        saveDefaultSettings()
+    }
+}

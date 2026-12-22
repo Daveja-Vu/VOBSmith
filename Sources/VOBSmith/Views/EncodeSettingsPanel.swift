@@ -1,0 +1,282 @@
+import SwiftUI
+
+struct EncodeSettingsPanel: View {
+    @EnvironmentObject var appState: AppState
+    @Binding var dvd: DVDSource
+    var selectedTitle: Binding<DVDTitle>?
+
+    private let bitrateOptions = [128, 160, 192, 256, 320]
+
+    var body: some View {
+        Form {
+            if let titleBinding = selectedTitle {
+                selectedTitleSection(title: titleBinding)
+            }
+
+            videoSection
+            formatAndTracksSection
+            outputSection
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder
+    private func selectedTitleSection(title: Binding<DVDTitle>) -> some View {
+        let t = title.wrappedValue
+        Section {
+            TextField(
+                "Output Name",
+                text: title.customOutputName,
+                prompt: Text(String(format: "%@ - Title %02d", dvd.displayName, t.index))
+            )
+
+            Picker("Deinterlace", selection: Binding<DeinterlaceMode?>(
+                get: { title.wrappedValue.deinterlaceOverride },
+                set: { newMode in
+                    title.wrappedValue.deinterlaceOverride = newMode
+                    let effective = newMode ?? dvd.settings.deinterlaceMode
+                    appState.player.setDeinterlacePreview(effective != .off)
+                }
+            )) {
+                Text("DVD Default (\(dvd.settings.deinterlaceMode.shortLabel))")
+                    .tag(Optional<DeinterlaceMode>.none)
+                Divider()
+                ForEach(DeinterlaceMode.allCases) { mode in
+                    Text(mode.displayName).tag(Optional(mode))
+                }
+            }
+
+            if t.audioTracks.isEmpty {
+                LabeledContent("Audio Track", value: "None")
+            } else if t.audioTracks.count == 1, let only = t.audioTracks.first {
+                LabeledContent("Audio Track") {
+                    Text(only.displayLabel)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else {
+                Picker("Audio Track", selection: Binding<Int>(
+                    get: { t.effectiveAudioTrackNumber ?? t.audioTracks.first?.trackNumber ?? 1 },
+                    set: { newTrack in
+                        title.wrappedValue.selectedAudioTrackNumber = newTrack
+                        appState.player.setAudioTrack(newTrack)
+                    }
+                )) {
+                    ForEach(t.audioTracks) { track in
+                        Text(track.displayLabel).tag(track.trackNumber)
+                    }
+                }
+            }
+
+            Button {
+                appState.enqueueSingleTitle(t, for: dvd.id)
+            } label: {
+                Label("Queue Title \(t.index) Only", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(dvd.isScanning)
+        } header: {
+            HStack {
+                Text("Title \(t.index)")
+                Spacer()
+                if t.interlaceStatus == .analyzing {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Detecting…")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if t.interlaceStatus != .unknown {
+                    Text(t.interlaceStatus.rawValue)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(t.interlaceStatus == .progressive ? .green : .orange)
+                }
+            }
+        } footer: {
+            let relNote: String = {
+                if let dup = t.duplicateOfTitleIndex { return " • Exact duplicate of Title \(dup)" }
+                if let clip = t.subsetOfTitleIndex { return " • Clip inside Title \(clip)" }
+                return ""
+            }()
+            Text("\(t.formattedDuration) • \(t.resolutionSummary) • \(t.chapters.count) chapter\(t.chapters.count == 1 ? "" : "s")\(relNote)")
+        }
+    }
+
+    private var videoSection: some View {
+        Section {
+            Picker("Codec", selection: $dvd.settings.videoCodec) {
+                ForEach(VideoCodec.allCases) { codec in
+                    Text(codec.shortLabel).tag(codec)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Encoder", selection: $dvd.settings.encoderBackend) {
+                Text("Hardware").tag(VideoEncoderBackend.hardware)
+                Text("Software").tag(VideoEncoderBackend.software)
+            }
+            .pickerStyle(.segmented)
+
+            Toggle("10-bit Color", isOn: Binding(
+                get: { dvd.settings.effective10Bit },
+                set: { dvd.settings.use10Bit = $0 }
+            ))
+            .disabled(!dvd.settings.supports10Bit)
+
+            if dvd.settings.encoderBackend == .software {
+                Picker("Preset", selection: $dvd.settings.softwarePreset) {
+                    ForEach(SoftwareEncoderPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+            }
+
+            if dvd.settings.encoderBackend == .hardware {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Quality")
+                        Spacer()
+                        Text("Q \(dvd.settings.videoQuality)")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(dvd.settings.videoQuality) },
+                            set: { dvd.settings.videoQuality = Int($0.rounded()) }
+                        ),
+                        in: 35...85,
+                        step: 1
+                    )
+                    HStack {
+                        Text("Smaller")
+                        Spacer()
+                        Text("Higher Quality")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Constant Quality")
+                        Spacer()
+                        Text("RF \(dvd.settings.softwareQualityRF)")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(dvd.settings.softwareQualityRF) },
+                            set: { dvd.settings.softwareQualityRF = Int($0.rounded()) }
+                        ),
+                        in: 14...28,
+                        step: 1
+                    )
+                    HStack {
+                        Text("Higher Quality")
+                        Spacer()
+                        Text("Smaller")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                }
+            }
+        } header: {
+            HStack {
+                Text("Video")
+                Spacer()
+                Text(dvd.settings.encoderSummaryBadge)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            if !dvd.settings.supports10Bit {
+                Text("VideoToolbox H.264 supports 8-bit encoding only.")
+            }
+        }
+    }
+
+    private var formatAndTracksSection: some View {
+        Section("Format & Tracks") {
+            Picker("Container", selection: $dvd.settings.container) {
+                ForEach(ContainerFormat.allCases) { fmt in
+                    Text(fmt.displayName).tag(fmt)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Default Deinterlace", selection: $dvd.settings.deinterlaceMode) {
+                ForEach(DeinterlaceMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
+            Picker("Audio Codec", selection: $dvd.settings.audioCodec) {
+                ForEach(AudioCodecMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
+            if dvd.settings.audioCodec == .aac {
+                Picker("Audio Bitrate", selection: $dvd.settings.audioBitrateKbps) {
+                    ForEach(bitrateOptions, id: \.self) { kbps in
+                        Text("\(kbps) kbps").tag(kbps)
+                    }
+                }
+            }
+
+            Picker("Subtitles", selection: $dvd.settings.subtitleMode) {
+                ForEach(SubtitleMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
+            if dvd.settings.subtitleMode != .none {
+                Picker("Subtitle Language", selection: $dvd.settings.subtitleLanguage) {
+                    ForEach(SubtitleLanguageFilter.allCases) { lang in
+                        Text(lang.displayName).tag(lang)
+                    }
+                }
+            }
+
+            Toggle("Preserve Chapters", isOn: $dvd.settings.preserveChapters)
+        }
+    }
+
+    private var outputSection: some View {
+        let selectedCount = appState.visibleTitles(for: dvd).filter(\.isSelected).count
+        return Section("Output") {
+            LabeledContent("Folder") {
+                HStack(spacing: 6) {
+                    Text(URL(fileURLWithPath: dvd.settings.outputDirectoryPath).lastPathComponent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .help(dvd.settings.outputDirectoryPath)
+                    Button("Choose…") {
+                        appState.chooseOutputDirectory(for: dvd.id)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            Toggle("Subfolder \"\(dvd.displayName)\"", isOn: $dvd.settings.createDVDSubfolder)
+
+            Button {
+                appState.enqueueSelectedTitles(for: dvd.id)
+            } label: {
+                Label(
+                    "Queue \(selectedCount) Checked Title\(selectedCount == 1 ? "" : "s")",
+                    systemImage: "plus.circle.fill"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(selectedCount == 0 || dvd.isScanning)
+        }
+    }
+}
