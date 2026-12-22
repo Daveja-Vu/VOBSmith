@@ -43,6 +43,18 @@ chmod +x scripts/build_app.sh scripts/package_dmg.sh
 BUNDLE_DEPS=1 ./scripts/package_dmg.sh
 ```
 
+## Installing Unsigned / Ad-Hoc Signed Builds
+
+Because `VOBSmith.app` is ad-hoc signed rather than notarized with an Apple Developer ID, macOS Gatekeeper may warn that the app is damaged or cannot be verified when downloaded from GitHub or copied from a DMG.
+
+After dragging `VOBSmith.app` into `/Applications`, remove the quarantine attribute in Terminal:
+
+```bash
+xattr -cr /Applications/VOBSmith.app
+```
+
+Then open VOBSmith normally.
+
 ## License
 
 GPL-3.0-or-later (compatible with `libmpv`, `libdvdread`, and `HandBrakeCLI`).
