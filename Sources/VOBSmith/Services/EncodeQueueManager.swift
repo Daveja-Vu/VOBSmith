@@ -175,6 +175,13 @@ final class EncodeQueueManager: ObservableObject {
         isProcessing = true
         beginSleepPrevention()
 
+        // Safety net: if a file appeared on disk after queueing and overwrite wasn't explicitly approved,
+        // auto-number the output filename so we never silently clobber an existing file.
+        if !jobs[nextIdx].allowOverwrite && FileManager.default.fileExists(atPath: jobs[nextIdx].outputFilePath) {
+            let otherPaths = Set(jobs.indices.filter { $0 != nextIdx }.map { jobs[$0].outputFilePath })
+            jobs[nextIdx].outputFilePath = Self.uniqueOutputPath(for: jobs[nextIdx].outputFilePath, avoiding: otherPaths)
+        }
+
         let job = jobs[nextIdx]
         activeJobID = job.id
         jobs[nextIdx].status = .encoding
@@ -239,6 +246,28 @@ final class EncodeQueueManager: ObservableObject {
             let args = Self.buildHandBrakeArguments(for: job)
             runHandBrakeProcess(hbPath: hbPath, arguments: args, jobID: job.id, outputFilePath: job.outputFilePath)
         }
+    }
+
+    nonisolated static func uniqueOutputPath(for rawPath: String, avoiding reservedPaths: Set<String> = []) -> String {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: rawPath) && !reservedPaths.contains(rawPath) {
+            return rawPath
+        }
+        let url = URL(fileURLWithPath: rawPath)
+        let dir = url.deletingLastPathComponent()
+        let ext = url.pathExtension
+        let stem = url.deletingPathExtension().lastPathComponent
+
+        var counter = 2
+        while counter < 10_000 {
+            let candidateName = ext.isEmpty ? "\(stem) (\(counter))" : "\(stem) (\(counter)).\(ext)"
+            let candidatePath = dir.appendingPathComponent(candidateName).path
+            if !fm.fileExists(atPath: candidatePath) && !reservedPaths.contains(candidatePath) {
+                return candidatePath
+            }
+            counter += 1
+        }
+        return rawPath
     }
 
     nonisolated static func buildHandBrakeArguments(

@@ -151,6 +151,12 @@ struct AppSettingsView: View {
                 Toggle("Create Subfolder per DVD", isOn: $appState.defaultSettings.createDVDSubfolder)
 
                 Toggle("Start Queue Automatically When Adding Titles", isOn: $appState.defaultSettings.autoStartQueue)
+
+                Picker("Existing Files", selection: $appState.defaultSettings.overwritePolicy) {
+                    ForEach(OverwritePolicy.allCases) { policy in
+                        Text(policy.displayName).tag(policy)
+                    }
+                }
             }
 
             Section("External Tools") {

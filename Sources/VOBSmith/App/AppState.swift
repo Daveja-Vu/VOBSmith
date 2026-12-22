@@ -357,9 +357,87 @@ final class AppState: ObservableObject {
             ? baseDir.appendingPathComponent(DVDTitle.sanitizeFilename(dvd.displayName), isDirectory: true)
             : baseDir
 
-        let jobs: [QueueJob] = titles.map { title in
+        let pendingQueuePaths = Set(
+            queueManager.jobs
+                .filter { $0.status == .queued || $0.status == .encoding }
+                .map(\.outputFilePath)
+        )
+
+        var proposedPaths: [String] = []
+        var conflictingFilenames: [String] = []
+        var seenInBatch = Set<String>()
+
+        for title in titles {
             let baseName = title.effectiveOutputBaseName(dvdName: dvd.displayName)
             let fileURL = targetDir.appendingPathComponent("\(baseName).\(dvd.settings.container.fileExtension)")
+            let path = fileURL.path
+            proposedPaths.append(path)
+
+            let existsOnDisk = FileManager.default.fileExists(atPath: path)
+            let existsInQueue = pendingQueuePaths.contains(path) || seenInBatch.contains(path)
+            if existsOnDisk || existsInQueue {
+                conflictingFilenames.append(fileURL.lastPathComponent)
+            }
+            seenInBatch.insert(path)
+        }
+
+        enum Resolution {
+            case keepBoth
+            case overwrite
+            case cancel
+        }
+
+        var resolution: Resolution = .overwrite
+        if !conflictingFilenames.isEmpty {
+            switch defaultSettings.overwritePolicy {
+            case .keepBoth:
+                resolution = .keepBoth
+            case .overwrite:
+                resolution = .overwrite
+            case .ask:
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                if conflictingFilenames.count == 1 {
+                    alert.messageText = "\"\(conflictingFilenames[0])\" already exists."
+                    alert.informativeText = "Do you want to keep both files by auto-numbering the new encode, or overwrite the existing file?"
+                } else {
+                    let preview = conflictingFilenames.prefix(4).joined(separator: "\n• ")
+                    let extra = conflictingFilenames.count > 4 ? "\n• …and \(conflictingFilenames.count - 4) more" : ""
+                    alert.messageText = "\(conflictingFilenames.count) output files already exist."
+                    alert.informativeText = "• \(preview)\(extra)\n\nDo you want to keep both files by auto-numbering the new encodes, or overwrite the existing files?"
+                }
+                alert.addButton(withTitle: "Keep Both (Auto-Number)")
+                alert.addButton(withTitle: "Overwrite Existing")
+                alert.addButton(withTitle: "Cancel")
+
+                let response = alert.runModal()
+                switch response {
+                case .alertFirstButtonReturn:
+                    resolution = .keepBoth
+                case .alertSecondButtonReturn:
+                    resolution = .overwrite
+                default:
+                    resolution = .cancel
+                }
+            }
+        }
+
+        if resolution == .cancel {
+            return
+        }
+
+        var reservedPaths = pendingQueuePaths
+        let allowOverwrite = (resolution == .overwrite)
+
+        let jobs: [QueueJob] = zip(titles, proposedPaths).map { title, rawPath in
+            let finalPath: String
+            if resolution == .keepBoth {
+                finalPath = EncodeQueueManager.uniqueOutputPath(for: rawPath, avoiding: reservedPaths)
+            } else {
+                finalPath = rawPath
+            }
+            reservedPaths.insert(finalPath)
+
             let deint = title.deinterlaceOverride ?? dvd.settings.deinterlaceMode
             return QueueJob(
                 id: UUID(),
@@ -367,11 +445,12 @@ final class AppState: ObservableObject {
                 dvdDevicePath: dvd.dvdDevicePath,
                 titleIndex: title.index,
                 titleDurationSeconds: title.durationSeconds,
-                outputFilePath: fileURL.path,
+                outputFilePath: finalPath,
                 settings: dvd.settings,
                 effectiveDeinterlace: deint,
                 audioTrackNumber: title.effectiveAudioTrackNumber,
-                subtitleTracks: title.subtitleTracks
+                subtitleTracks: title.subtitleTracks,
+                allowOverwrite: allowOverwrite
             )
         }
 
@@ -384,6 +463,7 @@ final class AppState: ObservableObject {
         }
         var updatedDefaults = dvd.settings
         updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
+        updatedDefaults.overwritePolicy = defaultSettings.overwritePolicy
         defaultSettings = updatedDefaults
         saveDefaultSettings()
     }

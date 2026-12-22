@@ -213,6 +213,22 @@ enum SubtitleLanguageFilter: String, Codable, Sendable, CaseIterable, Identifiab
     }
 }
 
+enum OverwritePolicy: String, Codable, Sendable, CaseIterable, Identifiable {
+    case ask = "ask"
+    case keepBoth = "keep_both"
+    case overwrite = "overwrite"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ask: return "Ask Before Overwriting"
+        case .keepBoth: return "Keep Both (Auto-Number)"
+        case .overwrite: return "Always Overwrite"
+        }
+    }
+}
+
 struct EncodeSettings: Hashable, Codable, Sendable {
     var container: ContainerFormat = .mkv
     var videoCodec: VideoCodec = .hevc
@@ -231,6 +247,7 @@ struct EncodeSettings: Hashable, Codable, Sendable {
     var preserveChapters: Bool = true
     var createDVDSubfolder: Bool = true
     var autoStartQueue: Bool = false
+    var overwritePolicy: OverwritePolicy = .ask
     var outputDirectoryPath: String = EncodeSettings.defaultOutputDirectory
 
     init() {}
@@ -252,6 +269,7 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         preserveChapters = try c.decodeIfPresent(Bool.self, forKey: .preserveChapters) ?? true
         createDVDSubfolder = try c.decodeIfPresent(Bool.self, forKey: .createDVDSubfolder) ?? true
         autoStartQueue = try c.decodeIfPresent(Bool.self, forKey: .autoStartQueue) ?? false
+        overwritePolicy = try c.decodeIfPresent(OverwritePolicy.self, forKey: .overwritePolicy) ?? .ask
         outputDirectoryPath = try c.decodeIfPresent(String.self, forKey: .outputDirectoryPath) ?? EncodeSettings.defaultOutputDirectory
     }
 
@@ -343,11 +361,12 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
     let dvdDevicePath: String
     let titleIndex: Int
     let titleDurationSeconds: Double
-    let outputFilePath: String
+    var outputFilePath: String
     let settings: EncodeSettings
     let effectiveDeinterlace: DeinterlaceMode
     let audioTrackNumber: Int?
     let subtitleTracks: [DVDSubtitleTrack]
+    var allowOverwrite: Bool = false
 
     var status: JobStatus = .queued
     var statusDetail: String? = nil
@@ -370,7 +389,8 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         settings: EncodeSettings,
         effectiveDeinterlace: DeinterlaceMode,
         audioTrackNumber: Int?,
-        subtitleTracks: [DVDSubtitleTrack] = []
+        subtitleTracks: [DVDSubtitleTrack] = [],
+        allowOverwrite: Bool = false
     ) {
         self.id = id
         self.dvdName = dvdName
@@ -382,6 +402,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         self.effectiveDeinterlace = effectiveDeinterlace
         self.audioTrackNumber = audioTrackNumber
         self.subtitleTracks = subtitleTracks
+        self.allowOverwrite = allowOverwrite
     }
 
     init(from decoder: Decoder) throws {
@@ -396,6 +417,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         effectiveDeinterlace = try c.decode(DeinterlaceMode.self, forKey: .effectiveDeinterlace)
         audioTrackNumber = try c.decodeIfPresent(Int.self, forKey: .audioTrackNumber)
         subtitleTracks = try c.decodeIfPresent([DVDSubtitleTrack].self, forKey: .subtitleTracks) ?? []
+        allowOverwrite = try c.decodeIfPresent(Bool.self, forKey: .allowOverwrite) ?? false
         status = try c.decodeIfPresent(JobStatus.self, forKey: .status) ?? .queued
         statusDetail = try c.decodeIfPresent(String.self, forKey: .statusDetail)
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0.0
