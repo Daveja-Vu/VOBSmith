@@ -245,9 +245,15 @@ struct ContentView: View {
     }
 }
 
+@MainActor
+private final class DVDWorkspaceState: ObservableObject {
+    @Published var isMergeSheetPresented = false
+}
+
 struct DVDWorkspaceView: View {
     @EnvironmentObject var appState: AppState
     @Binding var dvd: DVDSource
+    @StateObject private var workspaceState = DVDWorkspaceState()
 
     private func bindingForTitle(id: UUID) -> Binding<DVDTitle>? {
         guard let initial = dvd.titles.first(where: { $0.id == id }) else {
@@ -424,7 +430,47 @@ struct DVDWorkspaceView: View {
                     }
                 }
                 .listStyle(.inset)
+
+                Divider()
+
+                // Always-visible batch action bar pinned at the bottom of the title list
+                let checkedTitles = appState.visibleTitles(for: dvd).filter(\.isSelected)
+                let checkedCount = checkedTitles.count
+                VStack(spacing: 8) {
+                    Button {
+                        appState.enqueueSelectedTitles(for: dvd.id)
+                    } label: {
+                        Label(
+                            "Queue \(checkedCount) Checked Title\(checkedCount == 1 ? "" : "s")",
+                            systemImage: "plus.circle.fill"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(checkedCount == 0 || dvd.isScanning)
+
+                    Button {
+                        workspaceState.isMergeSheetPresented = true
+                    } label: {
+                        Label("Merge Checked into One File…", systemImage: "film.stack")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(checkedCount < 2 || dvd.isScanning)
+                    .help("Combine 2 or more checked titles into a single file with chapter markers")
+                }
+                .padding(12)
+                .background(.bar)
             }
+        }
+        .sheet(isPresented: $workspaceState.isMergeSheetPresented) {
+            let checked = appState.visibleTitles(for: dvd).filter(\.isSelected)
+            MergeTitlesSheet(dvd: dvd, titles: checked) {
+                workspaceState.isMergeSheetPresented = false
+            }
+            .environmentObject(appState)
         }
     }
 }
