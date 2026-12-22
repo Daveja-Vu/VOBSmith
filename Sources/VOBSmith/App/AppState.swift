@@ -343,6 +343,85 @@ final class AppState: ObservableObject {
         )
     }
 
+    @discardableResult
+    func enqueueMergedTitles(config: MergeConfig, outputBaseName: String, for dvdID: UUID) -> Bool {
+        guard let dvd = sources.first(where: { $0.id == dvdID }),
+              config.segments.count >= 2 else { return false }
+
+        let baseDir = URL(fileURLWithPath: dvd.settings.outputDirectoryPath)
+        let targetDir = dvd.settings.createDVDSubfolder
+            ? baseDir.appendingPathComponent(DVDTitle.sanitizeFilename(dvd.displayName), isDirectory: true)
+            : baseDir
+
+        let cleanName = DVDTitle.sanitizeFilename(outputBaseName.isEmpty ? dvd.displayName : outputBaseName)
+        let rawURL = targetDir.appendingPathComponent("\(cleanName).\(dvd.settings.container.fileExtension)")
+        let rawPath = rawURL.path
+
+        let pendingQueuePaths = Set(
+            queueManager.jobs
+                .filter { $0.status == .queued || $0.status == .encoding }
+                .map(\.outputFilePath)
+        )
+
+        var allowOverwrite = false
+        var finalPath = rawPath
+        let hasConflict = FileManager.default.fileExists(atPath: rawPath) || pendingQueuePaths.contains(rawPath)
+        if hasConflict {
+            switch defaultSettings.overwritePolicy {
+            case .keepBoth:
+                finalPath = EncodeQueueManager.uniqueOutputPath(for: rawPath, avoiding: pendingQueuePaths)
+            case .overwrite:
+                allowOverwrite = true
+            case .ask:
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "\"\(rawURL.lastPathComponent)\" already exists."
+                alert.informativeText = "Do you want to keep both files by auto-numbering the merged encode, or overwrite the existing file?"
+                alert.addButton(withTitle: "Keep Both (Auto-Number)")
+                alert.addButton(withTitle: "Overwrite Existing")
+                alert.addButton(withTitle: "Cancel")
+                switch alert.runModal() {
+                case .alertFirstButtonReturn:
+                    finalPath = EncodeQueueManager.uniqueOutputPath(for: rawPath, avoiding: pendingQueuePaths)
+                case .alertSecondButtonReturn:
+                    allowOverwrite = true
+                default:
+                    return false
+                }
+            }
+        }
+
+        let totalDur = config.segments.reduce(0.0) { $0 + $1.durationSeconds }
+        let job = QueueJob(
+            id: UUID(),
+            dvdName: dvd.displayName,
+            dvdDevicePath: dvd.dvdDevicePath,
+            titleIndex: config.segments[0].titleIndex,
+            titleDurationSeconds: totalDur,
+            outputFilePath: finalPath,
+            settings: dvd.settings,
+            effectiveDeinterlace: dvd.settings.deinterlaceMode,
+            audioTrackNumber: config.segments[0].audioTrackNumber,
+            subtitleTracks: [],
+            allowOverwrite: allowOverwrite,
+            mergeConfig: config
+        )
+
+        let autoStart = defaultSettings.autoStartQueue
+        queueManager.enqueue([job], autoStart: autoStart)
+        if autoStart {
+            statusBanner = "Queued merged file (\(config.segments.count) titles) from \(dvd.displayName)."
+        } else {
+            statusBanner = "Added merged file (\(config.segments.count) titles) to the queue (click Start Queue when ready)."
+        }
+        var updatedDefaults = dvd.settings
+        updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
+        updatedDefaults.overwritePolicy = defaultSettings.overwritePolicy
+        defaultSettings = updatedDefaults
+        saveDefaultSettings()
+        return true
+    }
+
     func enqueueSingleTitle(_ title: DVDTitle, for dvdID: UUID) {
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         enqueueTitles([title], for: dvd)

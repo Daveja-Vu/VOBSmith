@@ -1,9 +1,15 @@
 import SwiftUI
 
+@MainActor
+private final class EncodeSettingsPanelState: ObservableObject {
+    @Published var isMergeSheetPresented = false
+}
+
 struct EncodeSettingsPanel: View {
     @EnvironmentObject var appState: AppState
     @Binding var dvd: DVDSource
     var selectedTitle: Binding<DVDTitle>?
+    @StateObject private var panelState = EncodeSettingsPanelState()
 
     private let bitrateOptions = [128, 160, 192, 256, 320]
 
@@ -19,6 +25,13 @@ struct EncodeSettingsPanel: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .sheet(isPresented: $panelState.isMergeSheetPresented) {
+            let checked = appState.visibleTitles(for: dvd).filter(\.isSelected)
+            MergeTitlesSheet(dvd: dvd, titles: checked) {
+                panelState.isMergeSheetPresented = false
+            }
+            .environmentObject(appState)
+        }
     }
 
     @ViewBuilder
@@ -271,18 +284,32 @@ struct EncodeSettingsPanel: View {
 
             Toggle("Subfolder \"\(dvd.displayName)\"", isOn: $dvd.settings.createDVDSubfolder)
 
-            Button {
-                appState.enqueueSelectedTitles(for: dvd.id)
-            } label: {
-                Label(
-                    "Queue \(selectedCount) Checked Title\(selectedCount == 1 ? "" : "s")",
-                    systemImage: "plus.circle.fill"
-                )
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                Button {
+                    appState.enqueueSelectedTitles(for: dvd.id)
+                } label: {
+                    Label(
+                        "Queue \(selectedCount) Checked Title\(selectedCount == 1 ? "" : "s")",
+                        systemImage: "plus.circle.fill"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(selectedCount == 0 || dvd.isScanning)
+
+                if selectedCount >= 2 {
+                    Button {
+                        panelState.isMergeSheetPresented = true
+                    } label: {
+                        Label("Merge Checked…", systemImage: "film.stack")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(dvd.isScanning)
+                    .help("Combine the \(selectedCount) checked titles into a single file with chapter markers")
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(selectedCount == 0 || dvd.isScanning)
         }
     }
 }

@@ -46,4 +46,20 @@ enum BinaryLocator {
         ])
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
+
+    static func findFFprobe() -> String? {
+        var candidates: [String] = []
+        if let ffmpeg = findFFmpeg() {
+            let sibling = URL(fileURLWithPath: ffmpeg)
+                .deletingLastPathComponent()
+                .appendingPathComponent("ffprobe")
+                .path
+            candidates.append(sibling)
+        }
+        candidates.append(contentsOf: [
+            "/opt/homebrew/bin/ffprobe",
+            "/usr/local/bin/ffprobe"
+        ])
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
 }

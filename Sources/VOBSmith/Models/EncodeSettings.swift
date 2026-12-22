@@ -355,6 +355,69 @@ enum JobStatus: String, Codable, Sendable {
     }
 }
 
+enum MergeChapterMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case perTitle = "per_title"
+    case includeInternal = "include_internal"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .perTitle: return "One Chapter per Title"
+        case .includeInternal: return "Include Internal Chapters"
+        }
+    }
+}
+
+struct MergeSegment: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    let titleIndex: Int
+    var chapterName: String
+    let durationSeconds: Double
+    let effectiveDeinterlace: DeinterlaceMode
+    let audioTrackNumber: Int?
+    let subtitleTracks: [DVDSubtitleTrack]
+    let internalChapters: [DVDChapter]
+    let aspectRatioLabel: String
+    let frameRate: Double
+
+    init(
+        id: UUID = UUID(),
+        titleIndex: Int,
+        chapterName: String,
+        durationSeconds: Double,
+        effectiveDeinterlace: DeinterlaceMode,
+        audioTrackNumber: Int?,
+        subtitleTracks: [DVDSubtitleTrack] = [],
+        internalChapters: [DVDChapter] = [],
+        aspectRatioLabel: String = "4:3",
+        frameRate: Double = 29.97
+    ) {
+        self.id = id
+        self.titleIndex = titleIndex
+        self.chapterName = chapterName
+        self.durationSeconds = durationSeconds
+        self.effectiveDeinterlace = effectiveDeinterlace
+        self.audioTrackNumber = audioTrackNumber
+        self.subtitleTracks = subtitleTracks
+        self.internalChapters = internalChapters
+        self.aspectRatioLabel = aspectRatioLabel
+        self.frameRate = frameRate
+    }
+}
+
+struct MergeConfig: Hashable, Codable, Sendable {
+    var segments: [MergeSegment]
+    var chapterMode: MergeChapterMode = .perTitle
+    var normalizeFrameRate: Bool = false
+
+    /// Target CFR string when normalizing mixed interlaced + progressive titles (59.94 for NTSC, 50 for PAL).
+    var normalizedFrameRateString: String {
+        let hasPAL = segments.contains { abs($0.frameRate - 25.0) < 0.5 }
+        return hasPAL ? "50" : "59.94"
+    }
+}
+
 struct QueueJob: Identifiable, Hashable, Codable, Sendable {
     let id: UUID
     let dvdName: String
@@ -367,6 +430,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
     let audioTrackNumber: Int?
     let subtitleTracks: [DVDSubtitleTrack]
     var allowOverwrite: Bool = false
+    var mergeConfig: MergeConfig? = nil
 
     var status: JobStatus = .queued
     var statusDetail: String? = nil
@@ -390,7 +454,8 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         effectiveDeinterlace: DeinterlaceMode,
         audioTrackNumber: Int?,
         subtitleTracks: [DVDSubtitleTrack] = [],
-        allowOverwrite: Bool = false
+        allowOverwrite: Bool = false,
+        mergeConfig: MergeConfig? = nil
     ) {
         self.id = id
         self.dvdName = dvdName
@@ -403,6 +468,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         self.audioTrackNumber = audioTrackNumber
         self.subtitleTracks = subtitleTracks
         self.allowOverwrite = allowOverwrite
+        self.mergeConfig = mergeConfig
     }
 
     init(from decoder: Decoder) throws {
@@ -418,6 +484,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         audioTrackNumber = try c.decodeIfPresent(Int.self, forKey: .audioTrackNumber)
         subtitleTracks = try c.decodeIfPresent([DVDSubtitleTrack].self, forKey: .subtitleTracks) ?? []
         allowOverwrite = try c.decodeIfPresent(Bool.self, forKey: .allowOverwrite) ?? false
+        mergeConfig = try c.decodeIfPresent(MergeConfig.self, forKey: .mergeConfig)
         status = try c.decodeIfPresent(JobStatus.self, forKey: .status) ?? .queued
         statusDetail = try c.decodeIfPresent(String.self, forKey: .statusDetail)
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0.0
@@ -428,6 +495,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
         completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+    }
+
+    var isMergedJob: Bool {
+        mergeConfig != nil
     }
 
     var outputFilename: String {

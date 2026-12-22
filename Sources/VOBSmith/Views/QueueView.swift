@@ -153,10 +153,17 @@ private struct QueueJobRow: View {
                     Text(job.outputFilename)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
-                    Text("\(job.dvdName) • Title \(job.titleIndex) • \(job.settings.encoderSummaryBadge) • \(job.settings.qualityShortLabel) • \(job.effectiveDeinterlace.shortLabel) • \(job.settings.audioCodec.displayName)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if let merge = job.mergeConfig {
+                        Text("\(job.dvdName) • \(merge.segments.count) titles merged • \(job.settings.encoderSummaryBadge) • \(job.settings.qualityShortLabel) • \(job.settings.audioCodec.displayName)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("\(job.dvdName) • Title \(job.titleIndex) • \(job.settings.encoderSummaryBadge) • \(job.settings.qualityShortLabel) • \(job.effectiveDeinterlace.shortLabel) • \(job.settings.audioCodec.displayName)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer()
@@ -207,12 +214,25 @@ private struct QueueJobRow: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if let detail = job.statusDetail {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(detail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if job.isMergedJob {
+                            HStack(spacing: 10) {
+                                ProgressView(value: job.progress)
+                                    .progressViewStyle(.linear)
+                                Text("\(Int((job.progress * 100).rounded()))%")
+                                    .font(.caption.monospacedDigit())
+                                    .frame(width: 38, alignment: .trailing)
+                                if job.currentFPS > 0 {
+                                    Text("\(String(format: "%.1f", job.currentFPS)) fps")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 64, alignment: .trailing)
+                                }
+                            }
+                        }
                     }
                 } else {
                     HStack(spacing: 10) {

@@ -206,6 +206,12 @@ final class EncodeQueueManager: ObservableObject {
             return
         }
 
+        // Handle merged multi-title jobs via 2-stage encode + lossless ffmpeg concat/chapter mux.
+        if let mergeConfig = job.mergeConfig {
+            runMergedJob(hbPath: hbPath, job: job, mergeConfig: mergeConfig)
+            return
+        }
+
         let filteredSubtitleTracks = job.settings.subtitleLanguage.filterTracks(job.subtitleTracks)
         if job.settings.subtitleMode == .ocrSRT && !filteredSubtitleTracks.isEmpty {
             let tempDir = FileManager.default.temporaryDirectory
@@ -272,7 +278,8 @@ final class EncodeQueueManager: ObservableObject {
 
     nonisolated static func buildHandBrakeArguments(
         for job: QueueJob,
-        ocrSRTTracks: [GeneratedSRTTrack] = []
+        ocrSRTTracks: [GeneratedSRTTrack] = [],
+        forcedCFRRate: String? = nil
     ) -> [String] {
         var args: [String] = [
             "--no-dvdnav",
@@ -291,13 +298,24 @@ final class EncodeQueueManager: ObservableObject {
         }
 
         // Deinterlacing & frame rate
-        switch job.effectiveDeinterlace {
-        case .bwdifBob:
-            args.append(contentsOf: ["--bwdif=bob", "--no-comb-detect", "--pfr", "-r", "60"])
-        case .decombBob:
-            args.append(contentsOf: ["--comb-detect", "--decomb=bob", "--pfr", "-r", "60"])
-        case .off:
-            args.append(contentsOf: ["--no-deinterlace", "--no-decomb", "--vfr"])
+        if let cfrRate = forcedCFRRate {
+            switch job.effectiveDeinterlace {
+            case .bwdifBob:
+                args.append(contentsOf: ["--bwdif=bob", "--no-comb-detect", "--cfr", "-r", cfrRate])
+            case .decombBob:
+                args.append(contentsOf: ["--comb-detect", "--decomb=bob", "--cfr", "-r", cfrRate])
+            case .off:
+                args.append(contentsOf: ["--no-deinterlace", "--no-decomb", "--cfr", "-r", cfrRate])
+            }
+        } else {
+            switch job.effectiveDeinterlace {
+            case .bwdifBob:
+                args.append(contentsOf: ["--bwdif=bob", "--no-comb-detect", "--pfr", "-r", "60"])
+            case .decombBob:
+                args.append(contentsOf: ["--comb-detect", "--decomb=bob", "--pfr", "-r", "60"])
+            case .off:
+                args.append(contentsOf: ["--no-deinterlace", "--no-decomb", "--vfr"])
+            }
         }
 
         // Audio
@@ -448,6 +466,432 @@ final class EncodeQueueManager: ObservableObject {
             saveQueue()
             startNextIfNeeded()
         }
+    }
+
+    // MARK: - Multi-Title Merge Pipeline
+
+    private func runMergedJob(hbPath: String, job: QueueJob, mergeConfig: MergeConfig) {
+        guard let ffmpegPath = BinaryLocator.findFFmpeg() else {
+            if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                jobs[idx].status = .failed
+                jobs[idx].errorMessage = "ffmpeg is required for merging titles (`brew install ffmpeg`)."
+                jobs[idx].completedAt = Date()
+            }
+            activeJobID = nil
+            saveQueue()
+            startNextIfNeeded()
+            return
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VOBSmith-Merge-\(job.id.uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                try? FileManager.default.removeItem(at: tempDir)
+            }
+
+            let segments = mergeConfig.segments
+            let totalCount = segments.count
+            let mergeHasAudio = segments.contains { $0.audioTrackNumber != nil }
+            let ext = job.settings.container.fileExtension
+            let forcedCFR = mergeConfig.normalizeFrameRate ? mergeConfig.normalizedFrameRateString : nil
+            let logBuffer = ThreadSafeLogBuffer()
+
+            var segmentURLs: [URL] = []
+            var segmentDurationsMs: [Int64] = []
+
+            for (segIdx, seg) in segments.enumerated() {
+                if self.isJobCancelled(job.id) {
+                    self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                    return
+                }
+
+                let segLabel = "Encoding \(segIdx + 1)/\(totalCount) (Title \(seg.titleIndex))"
+                self.updateJob(job.id) { j in
+                    j.statusDetail = segLabel
+                }
+
+                let rawSegURL = tempDir.appendingPathComponent(String(format: "seg_%03d_raw.%@", segIdx, ext))
+                let segJob = QueueJob(
+                    id: UUID(),
+                    dvdName: job.dvdName,
+                    dvdDevicePath: job.dvdDevicePath,
+                    titleIndex: seg.titleIndex,
+                    titleDurationSeconds: seg.durationSeconds,
+                    outputFilePath: rawSegURL.path,
+                    settings: job.settings,
+                    effectiveDeinterlace: seg.effectiveDeinterlace,
+                    audioTrackNumber: seg.audioTrackNumber,
+                    subtitleTracks: seg.subtitleTracks,
+                    allowOverwrite: true
+                )
+
+                var ocrTracks: [GeneratedSRTTrack] = []
+                if job.settings.subtitleMode == .ocrSRT {
+                    let filtered = job.settings.subtitleLanguage.filterTracks(seg.subtitleTracks)
+                    if !filtered.isEmpty {
+                        let ocrDir = tempDir.appendingPathComponent("ocr_\(segIdx)", isDirectory: true)
+                        ocrTracks = await SubtitleOCRService.generateSRTFiles(
+                            dvdDevicePath: job.dvdDevicePath,
+                            titleIndex: seg.titleIndex,
+                            tracks: filtered,
+                            tempDirectory: ocrDir,
+                            onProgress: { [weak self] msg in
+                                Task { @MainActor [weak self] in
+                                    self?.updateJob(job.id) { j in
+                                        j.statusDetail = "Title \(seg.titleIndex) (\(segIdx + 1)/\(totalCount)): \(msg)"
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if self.isJobCancelled(job.id) {
+                    self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                    return
+                }
+
+                self.updateJob(job.id) { j in
+                    j.statusDetail = segLabel
+                }
+
+                let args = Self.buildHandBrakeArguments(
+                    for: segJob,
+                    ocrSRTTracks: ocrTracks,
+                    forcedCFRRate: forcedCFR
+                )
+
+                let (exitCode, reason) = await self.runSubprocessAsync(
+                    executablePath: hbPath,
+                    arguments: args,
+                    jobID: job.id,
+                    segmentIndex: segIdx,
+                    segmentCount: totalCount,
+                    logBuffer: logBuffer
+                )
+
+                if self.isJobCancelled(job.id) {
+                    self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                    return
+                }
+
+                guard exitCode == 0 && reason == .exit else {
+                    let lastLine = self.jobs.first(where: { $0.id == job.id })?.logTail
+                        .split(separator: "\n").last.map(String.init)
+                        ?? "HandBrakeCLI failed on Title \(seg.titleIndex) (exit \(exitCode))"
+                    self.finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: lastLine)
+                    return
+                }
+
+                var finalSegURL = rawSegURL
+                // If this segment has no audio track while other merged segments do, pad with silent stereo AAC
+                // so ffmpeg concat maintains clean audio/video sync across the join.
+                if mergeHasAudio && seg.audioTrackNumber == nil {
+                    let paddedURL = tempDir.appendingPathComponent(String(format: "seg_%03d_padded.%@", segIdx, ext))
+                    let padOK = await Self.padSilentSegment(
+                        ffmpegPath: ffmpegPath,
+                        inputURL: rawSegURL,
+                        outputURL: paddedURL,
+                        bitrateKbps: job.settings.audioBitrateKbps
+                    )
+                    if padOK {
+                        finalSegURL = paddedURL
+                    }
+                }
+
+                let durMs = await Self.probeDurationMs(fileURL: finalSegURL, fallbackSeconds: seg.durationSeconds)
+                segmentURLs.append(finalSegURL)
+                segmentDurationsMs.append(durMs)
+            }
+
+            // Stage 2: Lossless concat + chapter metadata mux via ffmpeg
+            self.updateJob(job.id) { j in
+                j.statusDetail = "Muxing \(totalCount) titles & chapter markers…"
+                j.progress = 0.99
+            }
+
+            let concatListURL = tempDir.appendingPathComponent("concat.txt")
+            let concatText = segmentURLs.map { url -> String in
+                let escaped = url.path.replacingOccurrences(of: "'", with: "'\\''")
+                return "file '\(escaped)'"
+            }.joined(separator: "\n") + "\n"
+
+            let ffmetaURL = tempDir.appendingPathComponent("chapters.ffmeta")
+            let ffmetaText = Self.buildFFMetadataChapters(
+                segments: segments,
+                durationsMs: segmentDurationsMs,
+                mode: mergeConfig.chapterMode
+            )
+
+            do {
+                try concatText.write(to: concatListURL, atomically: true, encoding: .utf8)
+                try ffmetaText.write(to: ffmetaURL, atomically: true, encoding: .utf8)
+            } catch {
+                self.finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: error.localizedDescription)
+                return
+            }
+
+            let muxArgs = [
+                "-y",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", concatListURL.path,
+                "-i", ffmetaURL.path,
+                "-map", "0",
+                "-map_metadata", "1",
+                "-map_chapters", "1",
+                "-c", "copy",
+                job.outputFilePath
+            ]
+
+            let (muxExit, muxReason) = await self.runSubprocessAsync(
+                executablePath: ffmpegPath,
+                arguments: muxArgs,
+                jobID: job.id,
+                segmentIndex: totalCount - 1,
+                segmentCount: totalCount,
+                logBuffer: logBuffer,
+                parseHandBrakeProgress: false
+            )
+
+            if self.isJobCancelled(job.id) {
+                try? FileManager.default.removeItem(atPath: job.outputFilePath)
+                self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                return
+            }
+
+            if muxExit == 0 && muxReason == .exit {
+                self.finishMergedJob(jobID: job.id, success: true, cancelled: false, errorMessage: nil)
+            } else {
+                let lastLine = self.jobs.first(where: { $0.id == job.id })?.logTail
+                    .split(separator: "\n").last.map(String.init)
+                    ?? "ffmpeg mux failed (exit \(muxExit))"
+                self.finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: lastLine)
+            }
+        }
+    }
+
+    private func isJobCancelled(_ jobID: UUID) -> Bool {
+        jobs.first(where: { $0.id == jobID })?.status == .cancelled
+    }
+
+    private func updateJob(_ jobID: UUID, _ mutate: (inout QueueJob) -> Void) {
+        guard let idx = jobs.firstIndex(where: { $0.id == jobID }) else { return }
+        mutate(&jobs[idx])
+    }
+
+    private func finishMergedJob(jobID: UUID, success: Bool, cancelled: Bool, errorMessage: String?) {
+        activeProcess = nil
+        activeJobID = nil
+        if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
+            jobs[idx].statusDetail = nil
+            if cancelled {
+                jobs[idx].status = .cancelled
+                jobs[idx].completedAt = Date()
+            } else if success {
+                jobs[idx].status = .completed
+                jobs[idx].progress = 1.0
+                jobs[idx].etaSeconds = 0
+                jobs[idx].completedAt = Date()
+            } else {
+                jobs[idx].status = .failed
+                jobs[idx].errorMessage = errorMessage
+                jobs[idx].completedAt = Date()
+            }
+        }
+        saveQueue()
+        startNextIfNeeded()
+    }
+
+    private func runSubprocessAsync(
+        executablePath: String,
+        arguments: [String],
+        jobID: UUID,
+        segmentIndex: Int,
+        segmentCount: Int,
+        logBuffer: ThreadSafeLogBuffer,
+        parseHandBrakeProgress: Bool = true
+    ) async -> (Int32, Process.TerminationReason) {
+        await withCheckedContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executablePath)
+            process.arguments = arguments
+
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardOutput = stdoutPipe
+            process.standardError = stderrPipe
+            self.activeProcess = process
+
+            let parser = HandBrakeJSONStreamParser()
+
+            if parseHandBrakeProgress {
+                stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                    let data = handle.availableData
+                    guard !data.isEmpty else { return }
+                    let updates = parser.feed(data)
+                    if let last = updates.last {
+                        let clamped = min(max(last.progress, 0.0), 1.0)
+                        let overall = (Double(segmentIndex) + clamped) / Double(max(1, segmentCount))
+                        Task { @MainActor [weak self] in
+                            guard let self, let idx = self.jobs.firstIndex(where: { $0.id == jobID }) else { return }
+                            self.jobs[idx].progress = min(max(overall, 0.0), 0.99)
+                            self.jobs[idx].currentFPS = last.rate
+                            self.jobs[idx].etaSeconds = last.etaSeconds
+                        }
+                    }
+                }
+            }
+
+            stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
+                let snapshot = logBuffer.append(chunk)
+                Task { @MainActor [weak self] in
+                    guard let self, let idx = self.jobs.firstIndex(where: { $0.id == jobID }) else { return }
+                    self.jobs[idx].logTail = snapshot
+                }
+            }
+
+            process.terminationHandler = { proc in
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(returning: (proc.terminationStatus, proc.terminationReason))
+            }
+
+            do {
+                try process.run()
+                if self.isPaused {
+                    kill(process.processIdentifier, SIGSTOP)
+                }
+            } catch {
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(returning: (-1, .exit))
+            }
+        }
+    }
+
+    private nonisolated static func padSilentSegment(
+        ffmpegPath: String,
+        inputURL: URL,
+        outputURL: URL,
+        bitrateKbps: Int
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: ffmpegPath)
+                proc.arguments = [
+                    "-y",
+                    "-i", inputURL.path,
+                    "-f", "lavfi",
+                    "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    "-map", "0:v:0",
+                    "-map", "1:a:0",
+                    "-c:v", "copy",
+                    "-c:a", "aac",
+                    "-b:a", "\(bitrateKbps)k",
+                    "-shortest",
+                    outputURL.path
+                ]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    continuation.resume(returning: proc.terminationStatus == 0)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func probeDurationMs(fileURL: URL, fallbackSeconds: Double) async -> Int64 {
+        guard let ffprobePath = BinaryLocator.findFFprobe() else {
+            return Int64((fallbackSeconds * 1000.0).rounded())
+        }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: ffprobePath)
+                proc.arguments = [
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    fileURL.path
+                ]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    if let text = String(data: data, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       let secs = Double(text), secs > 0 {
+                        continuation.resume(returning: Int64((secs * 1000.0).rounded()))
+                        return
+                    }
+                } catch {}
+                continuation.resume(returning: Int64((fallbackSeconds * 1000.0).rounded()))
+            }
+        }
+    }
+
+    private nonisolated static func buildFFMetadataChapters(
+        segments: [MergeSegment],
+        durationsMs: [Int64],
+        mode: MergeChapterMode
+    ) -> String {
+        var out = ";FFMETADATA1\n"
+        var cursorMs: Int64 = 0
+
+        for (idx, seg) in segments.enumerated() {
+            let segDur = idx < durationsMs.count ? max(1, durationsMs[idx]) : Int64(max(1.0, seg.durationSeconds * 1000.0))
+            let segEnd = cursorMs + segDur
+            let baseLabel = seg.chapterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Title \(seg.titleIndex)"
+                : seg.chapterName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if mode == .includeInternal && seg.internalChapters.count > 1 {
+                for (cIdx, ch) in seg.internalChapters.enumerated() {
+                    let relStart = Int64((ch.startTimeSeconds * 1000.0).rounded())
+                    let chStart = min(segEnd - 1, cursorMs + max(0, relStart))
+                    let chEnd: Int64
+                    if cIdx + 1 < seg.internalChapters.count {
+                        let nextRel = Int64((seg.internalChapters[cIdx + 1].startTimeSeconds * 1000.0).rounded())
+                        chEnd = min(segEnd, max(chStart + 1, cursorMs + nextRel))
+                    } else {
+                        chEnd = segEnd
+                    }
+                    let chTitle = cIdx == 0 ? baseLabel : "\(baseLabel) — \(ch.name)"
+                    out += "[CHAPTER]\nTIMEBASE=1/1000\nSTART=\(chStart)\nEND=\(chEnd)\ntitle=\(escapeFFMeta(chTitle))\n"
+                }
+            } else {
+                out += "[CHAPTER]\nTIMEBASE=1/1000\nSTART=\(cursorMs)\nEND=\(segEnd)\ntitle=\(escapeFFMeta(baseLabel))\n"
+            }
+
+            cursorMs = segEnd
+        }
+
+        return out
+    }
+
+    private nonisolated static func escapeFFMeta(_ raw: String) -> String {
+        var s = raw
+        s = s.replacingOccurrences(of: "\\", with: "\\\\")
+        s = s.replacingOccurrences(of: "=", with: "\\=")
+        s = s.replacingOccurrences(of: ";", with: "\\;")
+        s = s.replacingOccurrences(of: "#", with: "\\#")
+        s = s.replacingOccurrences(of: "\n", with: " ")
+        return s
     }
 
     // MARK: - Sleep Prevention
