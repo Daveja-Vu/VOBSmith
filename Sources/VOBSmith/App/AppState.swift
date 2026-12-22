@@ -544,7 +544,10 @@ final class AppState: ObservableObject {
                 settings: dvd.settings,
                 effectiveDeinterlace: deint,
                 audioTrackNumber: title.effectiveAudioTrackNumber,
+                allAudioTrackNumbers: title.audioTracks.map(\.trackNumber),
                 subtitleTracks: title.subtitleTracks,
+                startChapter: title.startChapter,
+                endChapter: title.endChapter,
                 allowOverwrite: allowOverwrite
             )
         }

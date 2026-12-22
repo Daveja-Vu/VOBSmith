@@ -69,6 +69,49 @@ struct EncodeSettingsPanel: View {
                 }
             }
 
+            if t.chapters.count > 1 {
+                let maxCh = t.chapters.count
+                let curStart = t.startChapter ?? 1
+                let curEnd = t.endChapter ?? maxCh
+                LabeledContent("Chapter Range") {
+                    HStack(spacing: 6) {
+                        Picker("Start", selection: Binding<Int>(
+                            get: { curStart },
+                            set: { newStart in
+                                title.wrappedValue.startChapter = (newStart == 1 && curEnd == maxCh) ? nil : newStart
+                                if let e = title.wrappedValue.endChapter, e < newStart {
+                                    title.wrappedValue.endChapter = newStart
+                                }
+                            }
+                        )) {
+                            ForEach(1...maxCh, id: \.self) { n in
+                                Text("Ch \(n)").tag(n)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 82)
+
+                        Text("to")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Picker("End", selection: Binding<Int>(
+                            get: { curEnd },
+                            set: { newEnd in
+                                let clampedEnd = max(newEnd, curStart)
+                                title.wrappedValue.endChapter = (curStart == 1 && clampedEnd == maxCh) ? nil : clampedEnd
+                            }
+                        )) {
+                            ForEach(curStart...maxCh, id: \.self) { n in
+                                Text("Ch \(n)").tag(n)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 82)
+                    }
+                }
+            }
+
             Button {
                 appState.enqueueSingleTitle(t, for: dvd.id)
             } label: {
@@ -220,6 +263,12 @@ struct EncodeSettingsPanel: View {
                 }
             }
 
+            Picker("Crop", selection: $dvd.settings.cropMode) {
+                ForEach(CropMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
             Picker("Audio Codec", selection: $dvd.settings.audioCodec) {
                 ForEach(AudioCodecMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
@@ -234,6 +283,8 @@ struct EncodeSettingsPanel: View {
                 }
             }
 
+            Toggle("Keep All Audio Tracks", isOn: $dvd.settings.includeAllAudioTracks)
+
             Picker("Subtitles", selection: $dvd.settings.subtitleMode) {
                 ForEach(SubtitleMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
@@ -246,6 +297,10 @@ struct EncodeSettingsPanel: View {
                         Text(lang.displayName).tag(lang)
                     }
                 }
+            }
+
+            if dvd.settings.subtitleMode == .ocrSRT {
+                Toggle("Also Save .srt Sidecar File", isOn: $dvd.settings.saveSRTSidecar)
             }
 
             Toggle("Preserve Chapters", isOn: $dvd.settings.preserveChapters)

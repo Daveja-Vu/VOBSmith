@@ -173,10 +173,21 @@ struct TitlePreviewPanel: View {
                 Button {
                     player.setMuted(!player.isMuted)
                 } label: {
-                    Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    Image(systemName: player.isMuted || player.volume <= 0.1 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 }
                 .disabled(!player.isLoaded)
                 .help(player.isMuted ? "Unmute" : "Mute")
+
+                Slider(
+                    value: Binding(
+                        get: { player.isMuted ? 0 : player.volume },
+                        set: { player.setVolume($0) }
+                    ),
+                    in: 0...100
+                )
+                .frame(width: 68)
+                .disabled(!player.isLoaded)
+                .help("Preview volume (\(Int(player.volume.rounded()))%)")
 
                 Spacer()
 

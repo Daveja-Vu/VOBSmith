@@ -213,6 +213,20 @@ enum SubtitleLanguageFilter: String, Codable, Sendable, CaseIterable, Identifiab
     }
 }
 
+enum CropMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case auto = "auto"
+    case none = "none"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "Auto-Crop Black Bars"
+        case .none: return "None (Full Frame)"
+        }
+    }
+}
+
 enum OverwritePolicy: String, Codable, Sendable, CaseIterable, Identifiable {
     case ask = "ask"
     case keepBoth = "keep_both"
@@ -240,10 +254,13 @@ struct EncodeSettings: Hashable, Codable, Sendable {
     var softwareQualityRF: Int = 20
     var softwarePreset: SoftwareEncoderPreset = .medium
     var deinterlaceMode: DeinterlaceMode = .bwdifBob
+    var cropMode: CropMode = .auto
     var audioCodec: AudioCodecMode = .aac
     var audioBitrateKbps: Int = 256
+    var includeAllAudioTracks: Bool = false
     var subtitleMode: SubtitleMode = .none
     var subtitleLanguage: SubtitleLanguageFilter = .english
+    var saveSRTSidecar: Bool = false
     var preserveChapters: Bool = true
     var createDVDSubfolder: Bool = true
     var autoStartQueue: Bool = false
@@ -262,10 +279,13 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         softwareQualityRF = try c.decodeIfPresent(Int.self, forKey: .softwareQualityRF) ?? 20
         softwarePreset = try c.decodeIfPresent(SoftwareEncoderPreset.self, forKey: .softwarePreset) ?? .medium
         deinterlaceMode = try c.decodeIfPresent(DeinterlaceMode.self, forKey: .deinterlaceMode) ?? .bwdifBob
+        cropMode = try c.decodeIfPresent(CropMode.self, forKey: .cropMode) ?? .auto
         audioCodec = try c.decodeIfPresent(AudioCodecMode.self, forKey: .audioCodec) ?? .aac
         audioBitrateKbps = try c.decodeIfPresent(Int.self, forKey: .audioBitrateKbps) ?? 256
+        includeAllAudioTracks = try c.decodeIfPresent(Bool.self, forKey: .includeAllAudioTracks) ?? false
         subtitleMode = try c.decodeIfPresent(SubtitleMode.self, forKey: .subtitleMode) ?? .none
         subtitleLanguage = try c.decodeIfPresent(SubtitleLanguageFilter.self, forKey: .subtitleLanguage) ?? .english
+        saveSRTSidecar = try c.decodeIfPresent(Bool.self, forKey: .saveSRTSidecar) ?? false
         preserveChapters = try c.decodeIfPresent(Bool.self, forKey: .preserveChapters) ?? true
         createDVDSubfolder = try c.decodeIfPresent(Bool.self, forKey: .createDVDSubfolder) ?? true
         autoStartQueue = try c.decodeIfPresent(Bool.self, forKey: .autoStartQueue) ?? false
@@ -428,7 +448,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
     let settings: EncodeSettings
     let effectiveDeinterlace: DeinterlaceMode
     let audioTrackNumber: Int?
+    let allAudioTrackNumbers: [Int]
     let subtitleTracks: [DVDSubtitleTrack]
+    let startChapter: Int?
+    let endChapter: Int?
     var allowOverwrite: Bool = false
     var mergeConfig: MergeConfig? = nil
 
@@ -453,7 +476,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         settings: EncodeSettings,
         effectiveDeinterlace: DeinterlaceMode,
         audioTrackNumber: Int?,
+        allAudioTrackNumbers: [Int] = [],
         subtitleTracks: [DVDSubtitleTrack] = [],
+        startChapter: Int? = nil,
+        endChapter: Int? = nil,
         allowOverwrite: Bool = false,
         mergeConfig: MergeConfig? = nil
     ) {
@@ -466,7 +492,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         self.settings = settings
         self.effectiveDeinterlace = effectiveDeinterlace
         self.audioTrackNumber = audioTrackNumber
+        self.allAudioTrackNumbers = allAudioTrackNumbers
         self.subtitleTracks = subtitleTracks
+        self.startChapter = startChapter
+        self.endChapter = endChapter
         self.allowOverwrite = allowOverwrite
         self.mergeConfig = mergeConfig
     }
@@ -482,7 +511,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         settings = try c.decode(EncodeSettings.self, forKey: .settings)
         effectiveDeinterlace = try c.decode(DeinterlaceMode.self, forKey: .effectiveDeinterlace)
         audioTrackNumber = try c.decodeIfPresent(Int.self, forKey: .audioTrackNumber)
+        allAudioTrackNumbers = try c.decodeIfPresent([Int].self, forKey: .allAudioTrackNumbers) ?? []
         subtitleTracks = try c.decodeIfPresent([DVDSubtitleTrack].self, forKey: .subtitleTracks) ?? []
+        startChapter = try c.decodeIfPresent(Int.self, forKey: .startChapter)
+        endChapter = try c.decodeIfPresent(Int.self, forKey: .endChapter)
         allowOverwrite = try c.decodeIfPresent(Bool.self, forKey: .allowOverwrite) ?? false
         mergeConfig = try c.decodeIfPresent(MergeConfig.self, forKey: .mergeConfig)
         status = try c.decodeIfPresent(JobStatus.self, forKey: .status) ?? .queued

@@ -239,6 +239,9 @@ final class EncodeQueueManager: ObservableObject {
                     return
                 }
                 self.jobs[idx].statusDetail = nil
+                if job.settings.saveSRTSidecar && !srtTracks.isEmpty {
+                    Self.exportSRTSidecars(srtTracks: srtTracks, nextToOutputPath: job.outputFilePath)
+                }
                 let args = Self.buildHandBrakeArguments(for: job, ocrSRTTracks: srtTracks)
                 self.runHandBrakeProcess(
                     hbPath: hbPath,
@@ -297,6 +300,20 @@ final class EncodeQueueManager: ObservableObject {
             args.append(contentsOf: ["--encoder-preset", job.settings.effectiveEncoderPreset])
         }
 
+        // Crop
+        if job.settings.cropMode == .none {
+            args.append(contentsOf: ["--crop", "0:0:0:0"])
+        }
+
+        // Chapter range (1-based)
+        if let sCh = job.startChapter, let eCh = job.endChapter, sCh <= eCh {
+            args.append(contentsOf: ["-c", "\(sCh)-\(eCh)"])
+        } else if let sCh = job.startChapter {
+            args.append(contentsOf: ["-c", "\(sCh)-999"])
+        } else if let eCh = job.endChapter {
+            args.append(contentsOf: ["-c", "1-\(eCh)"])
+        }
+
         // Deinterlacing & frame rate
         if let cfrRate = forcedCFRRate {
             switch job.effectiveDeinterlace {
@@ -319,13 +336,26 @@ final class EncodeQueueManager: ObservableObject {
         }
 
         // Audio
-        if let track = job.audioTrackNumber {
-            args.append(contentsOf: ["-a", "\(track)"])
+        let tracksToEncode: [Int]
+        if job.settings.includeAllAudioTracks && job.allAudioTrackNumbers.count > 1 {
+            tracksToEncode = job.allAudioTrackNumbers
+        } else if let track = job.audioTrackNumber {
+            tracksToEncode = [track]
+        } else {
+            tracksToEncode = []
+        }
+
+        if !tracksToEncode.isEmpty {
+            let trackList = tracksToEncode.map(String.init).joined(separator: ",")
+            args.append(contentsOf: ["-a", trackList])
             switch job.settings.audioCodec {
             case .aac:
-                args.append(contentsOf: ["-E", "ca_aac", "-B", "\(job.settings.audioBitrateKbps)"])
+                let encoders = Array(repeating: "ca_aac", count: tracksToEncode.count).joined(separator: ",")
+                let bitrates = Array(repeating: "\(job.settings.audioBitrateKbps)", count: tracksToEncode.count).joined(separator: ",")
+                args.append(contentsOf: ["-E", encoders, "-B", bitrates])
             case .passthrough:
-                args.append(contentsOf: ["-E", "copy"])
+                let encoders = Array(repeating: "copy", count: tracksToEncode.count).joined(separator: ",")
+                args.append(contentsOf: ["-E", encoders])
             }
         } else {
             args.append(contentsOf: ["-a", "none"])
@@ -892,6 +922,19 @@ final class EncodeQueueManager: ObservableObject {
         s = s.replacingOccurrences(of: "#", with: "\\#")
         s = s.replacingOccurrences(of: "\n", with: " ")
         return s
+    }
+
+    private nonisolated static func exportSRTSidecars(srtTracks: [GeneratedSRTTrack], nextToOutputPath outputPath: String) {
+        let outURL = URL(fileURLWithPath: outputPath)
+        let dir = outURL.deletingLastPathComponent()
+        let stem = outURL.deletingPathExtension().lastPathComponent
+        let fm = FileManager.default
+        for track in srtTracks {
+            let suffix = srtTracks.count == 1 ? ".srt" : ".\(track.iso639_2Language).srt"
+            let dest = dir.appendingPathComponent("\(stem)\(suffix)")
+            try? fm.removeItem(at: dest)
+            try? fm.copyItem(at: track.fileURL, to: dest)
+        }
     }
 
     // MARK: - Sleep Prevention

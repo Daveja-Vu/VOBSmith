@@ -90,6 +90,12 @@ struct AppSettingsView: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
+
+                Picker("Crop", selection: $appState.defaultSettings.cropMode) {
+                    ForEach(CropMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
             }
 
             Section {
@@ -107,6 +113,8 @@ struct AppSettingsView: View {
                     }
                 }
 
+                Toggle("Keep All Audio Tracks", isOn: $appState.defaultSettings.includeAllAudioTracks)
+
                 Picker("Subtitles", selection: $appState.defaultSettings.subtitleMode) {
                     ForEach(SubtitleMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
@@ -118,6 +126,8 @@ struct AppSettingsView: View {
                         Text(lang.displayName).tag(lang)
                     }
                 }
+
+                Toggle("Also Save .srt Sidecar File (OCR)", isOn: $appState.defaultSettings.saveSRTSidecar)
 
                 Toggle("Preserve Chapter Markers", isOn: $appState.defaultSettings.preserveChapters)
             } header: {

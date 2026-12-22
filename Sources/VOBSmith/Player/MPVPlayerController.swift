@@ -10,6 +10,7 @@ final class MPVPlayerController: ObservableObject {
     @Published var duration: Double = 0
     @Published var isDeinterlaceEnabled: Bool = true
     @Published var isMuted: Bool = false
+    @Published var volume: Double = 100.0
     @Published var selectedSubtitleTrack: Int = 0
     @Published var currentTitleLabel: String = ""
     @Published var errorMessage: String?
@@ -144,6 +145,17 @@ final class MPVPlayerController: ObservableObject {
         isMuted = muted
         var flag: Int32 = muted ? 1 : 0
         mpv_set_property_async(mpv, 0, "mute", MPV_FORMAT_FLAG, &flag)
+    }
+
+    func setVolume(_ newVolume: Double) {
+        let clamped = min(max(newVolume, 0.0), 100.0)
+        volume = clamped
+        guard let mpv else { return }
+        var val = clamped
+        mpv_set_property_async(mpv, 0, "volume", MPV_FORMAT_DOUBLE, &val)
+        if clamped > 0 && isMuted {
+            setMuted(false)
+        }
     }
 
     func setAudioTrack(_ trackIndex: Int) {

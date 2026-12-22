@@ -132,6 +132,9 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
     var deinterlaceOverride: DeinterlaceMode?
     /// When `nil`, uses the title's first available audio track.
     var selectedAudioTrackNumber: Int?
+    /// Optional 1-based chapter range (when `nil`, encodes from Chapter 1 to last chapter).
+    var startChapter: Int?
+    var endChapter: Int?
 
     init(
         id: UUID = UUID(),
@@ -155,7 +158,9 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         customOutputName: String = "",
         interlaceStatus: InterlaceStatus = .unknown,
         deinterlaceOverride: DeinterlaceMode? = nil,
-        selectedAudioTrackNumber: Int? = nil
+        selectedAudioTrackNumber: Int? = nil,
+        startChapter: Int? = nil,
+        endChapter: Int? = nil
     ) {
         self.id = id
         self.index = index
@@ -179,6 +184,8 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         self.interlaceStatus = interlaceStatus
         self.deinterlaceOverride = deinterlaceOverride
         self.selectedAudioTrackNumber = selectedAudioTrackNumber
+        self.startChapter = startChapter
+        self.endChapter = endChapter
     }
 
     var effectiveAudioTrackNumber: Int? {
