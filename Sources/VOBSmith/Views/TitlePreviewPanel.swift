@@ -224,6 +224,7 @@ struct TitlePreviewPanel: View {
                             Label("Ch \(curIdx + 1) / \(chList.count)", systemImage: "list.number")
                                 .font(.caption.monospacedDigit())
                         }
+                        .fixedSize()
                         .disabled(!player.isLoaded)
                         .help("Jump to chapter")
 
@@ -251,6 +252,7 @@ struct TitlePreviewPanel: View {
                         Label("Audio", systemImage: "waveform")
                             .font(.caption)
                     }
+                    .fixedSize()
                     .disabled(!player.isLoaded)
                 }
 
@@ -286,6 +288,7 @@ struct TitlePreviewPanel: View {
                         )
                         .font(.caption)
                     }
+                    .fixedSize()
                     .disabled(!player.isLoaded)
                     .help("Toggle DVD subtitles in the preview player")
                 }
