@@ -15,6 +15,7 @@ final class AppState: ObservableObject {
     @Published var minDurationFilterSeconds: Double = 15.0
     @Published var hideShortTitles: Bool = true
     @Published var hideExactDuplicates: Bool = true
+    @Published var hideClips: Bool = false
     @Published var titleSortOrder: TitleSortOrder = .titleNumber
     @Published var defaultSettings: EncodeSettings = EncodeSettings()
     @Published var customPresets: [EncodePreset] = []
@@ -33,6 +34,7 @@ final class AppState: ObservableObject {
     private let minDurationKey = "VOBSmith.MinDurationFilterSeconds"
     private let hideShortTitlesKey = "VOBSmith.HideShortTitles"
     private let hideDuplicatesKey = "VOBSmith.HideExactDuplicates"
+    private let hideClipsKey = "VOBSmith.HideClips"
     private var lastPreviewKey: String?
     private var didEnterNativeFullScreen = false
     private var escapeKeyMonitor: Any?
@@ -63,6 +65,9 @@ final class AppState: ObservableObject {
         if defaults.object(forKey: hideDuplicatesKey) != nil {
             self.hideExactDuplicates = defaults.bool(forKey: hideDuplicatesKey)
         }
+        if defaults.object(forKey: hideClipsKey) != nil {
+            self.hideClips = defaults.bool(forKey: hideClipsKey)
+        }
     }
 
     func saveTitleListPreferences() {
@@ -71,6 +76,7 @@ final class AppState: ObservableObject {
         defaults.set(minDurationFilterSeconds, forKey: minDurationKey)
         defaults.set(hideShortTitles, forKey: hideShortTitlesKey)
         defaults.set(hideExactDuplicates, forKey: hideDuplicatesKey)
+        defaults.set(hideClips, forKey: hideClipsKey)
     }
 
     func togglePlayerFullScreen() {
@@ -348,6 +354,12 @@ final class AppState: ObservableObject {
             let nonDups = list.filter { $0.duplicateOfTitleIndex == nil }
             if !nonDups.isEmpty {
                 list = nonDups
+            }
+        }
+        if hideClips {
+            let nonClips = list.filter { $0.subsetOfTitleIndex == nil }
+            if !nonClips.isEmpty {
+                list = nonClips
             }
         }
         if hideShortTitles {

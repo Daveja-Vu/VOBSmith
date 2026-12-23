@@ -160,6 +160,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
                 controller?.onBeforeShutdown = { [weak self] in
                     self?.tearDown()
                 }
+                controller?.handleRenderContextAttached()
             }
         } else {
             renderLock.unlock()
@@ -199,6 +200,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
     }
 
     func tearDown() {
+        let ctrl = controller
         renderLock.lock()
         isTornDown = true
         let rCtx = renderContext
@@ -219,6 +221,9 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
             }
             if let glCtx {
                 CGLReleaseContext(glCtx)
+            }
+            DispatchQueue.main.async {
+                ctrl?.handleRenderContextDetached()
             }
         } else if let glCtx {
             CGLReleaseContext(glCtx)

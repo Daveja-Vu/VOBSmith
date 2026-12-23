@@ -380,6 +380,7 @@ struct DVDWorkspaceView: View {
                     }
                     Divider()
                     Toggle("Hide Exact Duplicates", isOn: $appState.hideExactDuplicates)
+                    Toggle("Hide Clips of Larger Titles", isOn: $appState.hideClips)
                     Toggle("Hide Titles Under \(Int(appState.minDurationFilterSeconds))s", isOn: $appState.hideShortTitles)
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle")

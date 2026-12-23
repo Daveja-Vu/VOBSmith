@@ -18,6 +18,9 @@ final class MPVPlayerController: ObservableObject {
     nonisolated(unsafe) private(set) var mpv: OpaquePointer?
     private let eventQueue = DispatchQueue(label: "com.vobsmith.mpv.events", qos: .userInteractive)
     private var isShutDown = false
+    private var lastLoadedURI: String?
+    private var pendingResumeTime: Double?
+    private var needsReloadOnRenderAttach = false
 
     /// Called by `MPVOpenGLLayer` so `shutdown()` frees `mpv_render_context` BEFORE `mpv_terminate_destroy`.
     var onBeforeShutdown: (() -> Void)?
@@ -92,9 +95,32 @@ final class MPVPlayerController: ObservableObject {
         setSubtitleTrack(0)
 
         let uri = "vobsmith://\(titleIndex)?path=\(dvdDevicePath)"
+        lastLoadedURI = uri
+        pendingResumeTime = nil
+        needsReloadOnRenderAttach = false
+
         var pauseFlag: Int32 = autoPlay ? 0 : 1
         mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag)
 
+        commandAsync(["loadfile", uri, "replace"])
+    }
+
+    /// Called when `MPVVideoView` is dismantled (e.g., switching to the Encode Queue view).
+    /// Pauses playback and remembers the timestamp so returning to the DVD view seamlessly restores video.
+    func handleRenderContextDetached() {
+        guard !isShutDown, lastLoadedURI != nil else { return }
+        pendingResumeTime = currentTime
+        needsReloadOnRenderAttach = true
+        pause()
+    }
+
+    /// Called when a newly mounted `MPVVideoView` attaches its OpenGL `mpv_render_context`.
+    /// Reloads the previously active title at the saved position so libmpv re-initializes video output cleanly.
+    func handleRenderContextAttached() {
+        guard !isShutDown, needsReloadOnRenderAttach, let uri = lastLoadedURI, let mpv else { return }
+        needsReloadOnRenderAttach = false
+        var pauseFlag: Int32 = 1
+        mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag)
         commandAsync(["loadfile", uri, "replace"])
     }
 
@@ -180,6 +206,9 @@ final class MPVPlayerController: ObservableObject {
 
     func stop() {
         guard mpv != nil else { return }
+        lastLoadedURI = nil
+        pendingResumeTime = nil
+        needsReloadOnRenderAttach = false
         commandAsync(["stop"])
         isLoaded = false
         isPlaying = false
@@ -243,6 +272,12 @@ final class MPVPlayerController: ObservableObject {
                 Task { @MainActor in
                     self.isLoaded = true
                     self.errorMessage = nil
+                    if let resumeAt = self.pendingResumeTime {
+                        self.pendingResumeTime = nil
+                        if resumeAt > 0.5 {
+                            self.seek(to: resumeAt)
+                        }
+                    }
                 }
             case MPV_EVENT_END_FILE:
                 if let data = event.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee {
