@@ -259,6 +259,8 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
     let folderURL: URL
     /// Display name derived from the DVD folder or disc image filename.
     var displayName: String
+    /// Optional custom subfolder name inside the output directory; defaults to `displayName` when empty.
+    var customSubfolderName: String = ""
     var titles: [DVDTitle]
     var settings: EncodeSettings
     var isScanning: Bool
@@ -268,6 +270,7 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
         id: UUID = UUID(),
         folderURL: URL,
         displayName: String? = nil,
+        customSubfolderName: String = "",
         titles: [DVDTitle] = [],
         settings: EncodeSettings = EncodeSettings(),
         isScanning: Bool = false,
@@ -287,10 +290,16 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
                 self.displayName = folderURL.lastPathComponent
             }
         }
+        self.customSubfolderName = customSubfolderName
         self.titles = titles
         self.settings = settings
         self.isScanning = isScanning
         self.scanError = scanError
+    }
+
+    var effectiveSubfolderName: String {
+        let trimmed = customSubfolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DVDTitle.sanitizeFilename(trimmed.isEmpty ? displayName : trimmed)
     }
 
     var isDiscImage: Bool {

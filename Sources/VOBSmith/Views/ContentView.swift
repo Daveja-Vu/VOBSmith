@@ -132,13 +132,6 @@ struct ContentView: View {
                         }
                     }
                 }
-
-                if appState.sources.isEmpty {
-                    Text("Drop VIDEO_TS folders or .iso files here")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
-                }
             } header: {
                 Text("DVD Sources")
             }

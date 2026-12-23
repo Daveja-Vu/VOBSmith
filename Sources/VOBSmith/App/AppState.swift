@@ -39,8 +39,14 @@ final class AppState: ObservableObject {
     private var didEnterNativeFullScreen = false
     private var escapeKeyMonitor: Any?
     private var bannerDismissTask: Task<Void, Never>?
-    /// Flushes any debounced Output Name text field edits into `sources` before queueing/merging.
-    var pendingOutputNameCommit: (() -> Void)?
+    /// Flushes any debounced text field edits (Output Name, Subfolder Name) into `sources` before queueing/merging.
+    var pendingTextFieldCommits: [String: () -> Void] = [:]
+
+    func flushPendingTextFieldEdits() {
+        for commit in pendingTextFieldCommits.values {
+            commit()
+        }
+    }
 
     init() {
         signal(SIGPIPE, SIG_IGN)
@@ -305,7 +311,7 @@ final class AppState: ObservableObject {
             player.stop()
             lastPreviewKey = nil
             selectedTitleID = nil
-            sidebarSelection = sources.first(where: { $0.id != id }).map { .dvd($0.id) } ?? .queue
+            sidebarSelection = sources.first(where: { $0.id != id }).map { .dvd($0.id) }
         }
         sources.removeAll { $0.id == id }
     }
@@ -459,7 +465,7 @@ final class AppState: ObservableObject {
     }
 
     func prepareMergeSession(for dvd: DVDSource, titles: [DVDTitle]) {
-        pendingOutputNameCommit?()
+        flushPendingTextFieldEdits()
         let latestDVD = sources.first(where: { $0.id == dvd.id }) ?? dvd
         let titleIDs = Set(titles.map(\.id))
         let latestTitles = latestDVD.titles.filter { titleIDs.contains($0.id) }
@@ -470,12 +476,13 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func enqueueMergedTitles(config: MergeConfig, outputBaseName: String, for dvdID: UUID) -> Bool {
+        flushPendingTextFieldEdits()
         guard let dvd = sources.first(where: { $0.id == dvdID }),
               config.segments.count >= 2 else { return false }
 
         let baseDir = URL(fileURLWithPath: dvd.settings.outputDirectoryPath)
         let targetDir = dvd.settings.createDVDSubfolder
-            ? baseDir.appendingPathComponent(DVDTitle.sanitizeFilename(dvd.displayName), isDirectory: true)
+            ? baseDir.appendingPathComponent(dvd.effectiveSubfolderName, isDirectory: true)
             : baseDir
 
         let cleanName = DVDTitle.sanitizeFilename(outputBaseName.isEmpty ? dvd.displayName : outputBaseName)
@@ -548,14 +555,14 @@ final class AppState: ObservableObject {
     }
 
     func enqueueSingleTitle(_ title: DVDTitle, for dvdID: UUID) {
-        pendingOutputNameCommit?()
+        flushPendingTextFieldEdits()
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let latestTitle = dvd.titles.first(where: { $0.id == title.id }) ?? title
         enqueueTitles([latestTitle], for: dvd)
     }
 
     func enqueueSelectedTitles(for dvdID: UUID) {
-        pendingOutputNameCommit?()
+        flushPendingTextFieldEdits()
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let selected = visibleTitles(for: dvd).filter { $0.isSelected }
         guard !selected.isEmpty else {
@@ -568,7 +575,7 @@ final class AppState: ObservableObject {
     private func enqueueTitles(_ titles: [DVDTitle], for dvd: DVDSource) {
         let baseDir = URL(fileURLWithPath: dvd.settings.outputDirectoryPath)
         let targetDir = dvd.settings.createDVDSubfolder
-            ? baseDir.appendingPathComponent(DVDTitle.sanitizeFilename(dvd.displayName), isDirectory: true)
+            ? baseDir.appendingPathComponent(dvd.effectiveSubfolderName, isDirectory: true)
             : baseDir
 
         let pendingQueuePaths = Set(

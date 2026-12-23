@@ -1,17 +1,17 @@
 import SwiftUI
 
 @MainActor
-private final class OutputNameDraftState: ObservableObject {
+private final class DebouncedTextDraftState: ObservableObject {
     @Published var text: String = ""
-    var activeTitleID: UUID?
+    var activeItemID: UUID?
     var commitTask: Task<Void, Never>?
     var commitAction: ((String) -> Void)?
 
-    func syncIfNeeded(titleID: UUID, committed: String, onCommit: @escaping (String) -> Void) {
-        if activeTitleID != titleID {
-            // Flush previous title's pending edit before switching.
+    func syncIfNeeded(itemID: UUID, committed: String, onCommit: @escaping (String) -> Void) {
+        if activeItemID != itemID {
+            // Flush previous item's pending edit before switching.
             flush()
-            activeTitleID = titleID
+            activeItemID = itemID
             text = committed
         } else if commitTask == nil && text != committed {
             text = committed
@@ -37,23 +37,25 @@ private final class OutputNameDraftState: ObservableObject {
     }
 }
 
-private struct OutputNameField: View {
+private struct DebouncedTextField: View {
     @EnvironmentObject var appState: AppState
-    let titleID: UUID
+    let commitKey: String
+    let label: String
+    let itemID: UUID
     let prompt: String
     @Binding var committedText: String
-    @StateObject private var draft = OutputNameDraftState()
+    @StateObject private var draft = DebouncedTextDraftState()
 
     var body: some View {
         TextField(
-            "Output Name",
+            label,
             text: $draft.text,
             prompt: Text(prompt)
         )
         .onAppear {
             syncAndRegister()
         }
-        .onChange(of: titleID) { _, _ in
+        .onChange(of: itemID) { _, _ in
             syncAndRegister()
         }
         .onChange(of: committedText) { _, newValue in
@@ -70,27 +72,34 @@ private struct OutputNameField: View {
         }
         .onDisappear {
             draft.flush()
-            appState.pendingOutputNameCommit = nil
+            appState.pendingTextFieldCommits.removeValue(forKey: commitKey)
         }
     }
 
     private func syncAndRegister() {
         let binding = $committedText
-        draft.syncIfNeeded(titleID: titleID, committed: committedText) { newText in
+        draft.syncIfNeeded(itemID: itemID, committed: committedText) { newText in
             if binding.wrappedValue != newText {
                 binding.wrappedValue = newText
             }
         }
-        appState.pendingOutputNameCommit = { [weak draft] in
+        appState.pendingTextFieldCommits[commitKey] = { [weak draft] in
             draft?.flush()
         }
     }
+}
+
+@MainActor
+private final class EncodePanelDisclosureState: ObservableObject {
+    @Published var isVideoExpanded: Bool = false
+    @Published var isFormatAndTracksExpanded: Bool = false
 }
 
 struct EncodeSettingsPanel: View {
     @EnvironmentObject var appState: AppState
     @Binding var dvd: DVDSource
     var selectedTitle: Binding<DVDTitle>?
+    @StateObject private var disclosure = EncodePanelDisclosureState()
 
     private let bitrateOptions = [128, 160, 192, 256, 320]
 
@@ -112,8 +121,10 @@ struct EncodeSettingsPanel: View {
     private func selectedTitleSection(title: Binding<DVDTitle>) -> some View {
         let t = title.wrappedValue
         Section {
-            OutputNameField(
-                titleID: t.id,
+            DebouncedTextField(
+                commitKey: "outputName",
+                label: "Output Name",
+                itemID: t.id,
                 prompt: String(format: "%@ - Title %02d", dvd.displayName, t.index),
                 committedText: title.customOutputName
             )
@@ -210,6 +221,8 @@ struct EncodeSettingsPanel: View {
         } header: {
             HStack {
                 Text("Title \(t.index)")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
                 Spacer()
                 if t.interlaceStatus == .analyzing {
                     HStack(spacing: 4) {
@@ -236,94 +249,113 @@ struct EncodeSettingsPanel: View {
 
     private var videoSection: some View {
         Section {
-            Picker("Codec", selection: $dvd.settings.videoCodec) {
-                ForEach(VideoCodec.allCases) { codec in
-                    Text(codec.shortLabel).tag(codec)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Picker("Encoder", selection: Binding(
-                get: { dvd.settings.effectiveEncoderBackend },
-                set: { dvd.settings.encoderBackend = $0 }
-            )) {
-                Text("Hardware").tag(VideoEncoderBackend.hardware)
-                Text("Software").tag(VideoEncoderBackend.software)
-            }
-            .pickerStyle(.segmented)
-            .disabled(!dvd.settings.supportsHardwareEncoding)
-
-            Toggle("10-bit Color", isOn: Binding(
-                get: { dvd.settings.effective10Bit },
-                set: { dvd.settings.use10Bit = $0 }
-            ))
-            .disabled(!dvd.settings.supports10Bit)
-
-            if dvd.settings.effectiveEncoderBackend == .software {
-                Picker("Preset", selection: $dvd.settings.softwarePreset) {
-                    ForEach(SoftwareEncoderPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
+            if disclosure.isVideoExpanded {
+                Picker("Codec", selection: $dvd.settings.videoCodec) {
+                    ForEach(VideoCodec.allCases) { codec in
+                        Text(codec.shortLabel).tag(codec)
                     }
                 }
-            }
+                .pickerStyle(.segmented)
 
-            if dvd.settings.effectiveEncoderBackend == .hardware {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Quality")
-                        Spacer()
-                        Text("Q \(dvd.settings.videoQuality)")
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { Double(dvd.settings.videoQuality) },
-                            set: { dvd.settings.videoQuality = Int($0.rounded()) }
-                        ),
-                        in: 35...85,
-                        step: 1
-                    )
-                    HStack {
-                        Text("Smaller")
-                        Spacer()
-                        Text("Higher Quality")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                Picker("Encoder", selection: Binding(
+                    get: { dvd.settings.effectiveEncoderBackend },
+                    set: { dvd.settings.encoderBackend = $0 }
+                )) {
+                    Text("Hardware").tag(VideoEncoderBackend.hardware)
+                    Text("Software").tag(VideoEncoderBackend.software)
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Constant Quality")
-                        Spacer()
-                        Text("RF \(dvd.settings.softwareQualityRF)")
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                .pickerStyle(.segmented)
+                .disabled(!dvd.settings.supportsHardwareEncoding)
+
+                Toggle("10-bit Color", isOn: Binding(
+                    get: { dvd.settings.effective10Bit },
+                    set: { dvd.settings.use10Bit = $0 }
+                ))
+                .disabled(!dvd.settings.supports10Bit)
+
+                if dvd.settings.effectiveEncoderBackend == .software {
+                    Picker("Preset", selection: $dvd.settings.softwarePreset) {
+                        ForEach(SoftwareEncoderPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
                     }
-                    Slider(
-                        value: Binding(
-                            get: { Double(dvd.settings.softwareQualityRF) },
-                            set: { dvd.settings.softwareQualityRF = Int($0.rounded()) }
-                        ),
-                        in: dvd.settings.videoCodec == .av1 ? 14...36 : 14...28,
-                        step: 1
-                    )
-                    HStack {
-                        Text("Higher Quality")
-                        Spacer()
-                        Text("Smaller")
+                }
+
+                if dvd.settings.effectiveEncoderBackend == .hardware {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Quality")
+                            Spacer()
+                            Text("Q \(dvd.settings.videoQuality)")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(dvd.settings.videoQuality) },
+                                set: { dvd.settings.videoQuality = Int($0.rounded()) }
+                            ),
+                            in: 35...85,
+                            step: 1
+                        )
+                        HStack {
+                            Text("Smaller")
+                            Spacer()
+                            Text("Higher Quality")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Constant Quality")
+                            Spacer()
+                            Text("RF \(dvd.settings.softwareQualityRF)")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(dvd.settings.softwareQualityRF) },
+                                set: { dvd.settings.softwareQualityRF = Int($0.rounded()) }
+                            ),
+                            in: dvd.settings.videoCodec == .av1 ? 14...36 : 14...28,
+                            step: 1
+                        )
+                        HStack {
+                            Text("Higher Quality")
+                            Spacer()
+                            Text("Smaller")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    }
                 }
             }
         } header: {
             HStack(spacing: 8) {
-                Text("Video")
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        disclosure.isVideoExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: disclosure.isVideoExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 12)
+                        Text("Video")
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.primary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
                 Spacer()
+
                 Text(dvd.settings.encoderSummaryBadge)
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
                 Menu {
@@ -368,76 +400,117 @@ struct EncodeSettingsPanel: View {
                 .fixedSize()
                 .help("Apply or save a named encode preset")
             }
+            .padding(.bottom, disclosure.isVideoExpanded ? 0 : 8)
         } footer: {
-            if !dvd.settings.supportsHardwareEncoding {
-                Text("AV1 uses SVT-AV1 software encoding (Apple VideoToolbox does not support hardware AV1 encoding).")
-            } else if !dvd.settings.supports10Bit {
-                Text("VideoToolbox H.264 supports 8-bit encoding only.")
+            if disclosure.isVideoExpanded {
+                if !dvd.settings.supportsHardwareEncoding {
+                    Text("AV1 uses SVT-AV1 software encoding (Apple VideoToolbox does not support hardware AV1 encoding).")
+                } else if !dvd.settings.supports10Bit {
+                    Text("VideoToolbox H.264 supports 8-bit encoding only.")
+                }
             }
         }
     }
 
+    private var formatAndTracksSummary: String {
+        let fmt = dvd.settings.container.fileExtension.uppercased()
+        let audio = dvd.settings.audioCodec == .aac ? "AAC \(dvd.settings.audioBitrateKbps)k" : "Passthrough"
+        let subs: String = {
+            switch dvd.settings.subtitleMode {
+            case .none: return "No Subs"
+            case .ocrSRT: return "OCR SRT"
+            case .passthroughAll: return "VobSub"
+            }
+        }()
+        return "\(fmt) • \(dvd.settings.deinterlaceMode.shortLabel) • \(audio) • \(subs)"
+    }
+
     private var formatAndTracksSection: some View {
-        Section("Format & Tracks") {
-            Picker("Container", selection: $dvd.settings.container) {
-                ForEach(ContainerFormat.allCases) { fmt in
-                    Text(fmt.displayName).tag(fmt)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Picker("Default Deinterlace", selection: $dvd.settings.deinterlaceMode) {
-                ForEach(DeinterlaceMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-
-            Picker("Crop", selection: $dvd.settings.cropMode) {
-                ForEach(CropMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-
-            Picker("Audio Codec", selection: $dvd.settings.audioCodec) {
-                ForEach(AudioCodecMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-
-            if dvd.settings.audioCodec == .aac {
-                Picker("Audio Bitrate", selection: $dvd.settings.audioBitrateKbps) {
-                    ForEach(bitrateOptions, id: \.self) { kbps in
-                        Text("\(kbps) kbps").tag(kbps)
+        Section {
+            if disclosure.isFormatAndTracksExpanded {
+                Picker("Container", selection: $dvd.settings.container) {
+                    ForEach(ContainerFormat.allCases) { fmt in
+                        Text(fmt.displayName).tag(fmt)
                     }
                 }
-            }
+                .pickerStyle(.segmented)
 
-            Toggle("Keep All Audio Tracks", isOn: $dvd.settings.includeAllAudioTracks)
-
-            Picker("Subtitles", selection: $dvd.settings.subtitleMode) {
-                ForEach(SubtitleMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-
-            if dvd.settings.subtitleMode != .none {
-                Picker("Subtitle Language", selection: $dvd.settings.subtitleLanguage) {
-                    ForEach(SubtitleLanguageFilter.allCases) { lang in
-                        Text(lang.displayName).tag(lang)
+                Picker("Default Deinterlace", selection: $dvd.settings.deinterlaceMode) {
+                    ForEach(DeinterlaceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
                     }
                 }
-            }
 
-            if dvd.settings.subtitleMode == .ocrSRT {
-                Toggle("Also Save .srt Sidecar File", isOn: $dvd.settings.saveSRTSidecar)
-            }
+                Picker("Crop", selection: $dvd.settings.cropMode) {
+                    ForEach(CropMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
 
-            Toggle("Preserve Chapters", isOn: $dvd.settings.preserveChapters)
+                Picker("Audio Codec", selection: $dvd.settings.audioCodec) {
+                    ForEach(AudioCodecMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                if dvd.settings.audioCodec == .aac {
+                    Picker("Audio Bitrate", selection: $dvd.settings.audioBitrateKbps) {
+                        ForEach(bitrateOptions, id: \.self) { kbps in
+                            Text("\(kbps) kbps").tag(kbps)
+                        }
+                    }
+                }
+
+                Toggle("Keep All Audio Tracks", isOn: $dvd.settings.includeAllAudioTracks)
+
+                Picker("Subtitles", selection: $dvd.settings.subtitleMode) {
+                    ForEach(SubtitleMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                if dvd.settings.subtitleMode != .none {
+                    Picker("Subtitle Language", selection: $dvd.settings.subtitleLanguage) {
+                        ForEach(SubtitleLanguageFilter.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                }
+
+                if dvd.settings.subtitleMode == .ocrSRT {
+                    Toggle("Also Save .srt Sidecar File", isOn: $dvd.settings.saveSRTSidecar)
+                }
+
+                Toggle("Preserve Chapters", isOn: $dvd.settings.preserveChapters)
+            }
+        } header: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    disclosure.isFormatAndTracksExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: disclosure.isFormatAndTracksExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 12)
+                    Text("Format & Tracks")
+                        .font(.headline)
+                    Spacer()
+                    Text(formatAndTracksSummary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.primary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, disclosure.isFormatAndTracksExpanded ? 0 : 12)
         }
     }
 
     private var outputSection: some View {
-        Section("Output") {
+        Section {
             LabeledContent("Folder") {
                 HStack(spacing: 6) {
                     Text(URL(fileURLWithPath: dvd.settings.outputDirectoryPath).lastPathComponent)
@@ -452,7 +525,21 @@ struct EncodeSettingsPanel: View {
                 }
             }
 
-            Toggle("Subfolder \"\(dvd.displayName)\"", isOn: $dvd.settings.createDVDSubfolder)
+            Toggle("Create Subfolder", isOn: $dvd.settings.createDVDSubfolder)
+
+            if dvd.settings.createDVDSubfolder {
+                DebouncedTextField(
+                    commitKey: "subfolderName",
+                    label: "Subfolder Name",
+                    itemID: dvd.id,
+                    prompt: dvd.displayName,
+                    committedText: $dvd.customSubfolderName
+                )
+            }
+        } header: {
+            Text("Output")
+                .font(.headline)
+                .foregroundStyle(.primary)
         }
     }
 }
