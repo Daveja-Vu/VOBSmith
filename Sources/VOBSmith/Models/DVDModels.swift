@@ -297,6 +297,58 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
         Self.supportedImageExtensions.contains(folderURL.pathExtension.lowercased())
     }
 
+    /// Validates that `url` points to either a supported disc image (`.iso`/`.img`)
+    /// or a DVD folder containing a `VIDEO_TS` structure (`.IFO`/`.VOB` files).
+    /// Returns `nil` if valid, or a user-facing error description if invalid.
+    static func validationError(for url: URL) -> String? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            return "The selected item could not be found."
+        }
+
+        if !isDir.boolValue {
+            let ext = url.pathExtension.lowercased()
+            if supportedImageExtensions.contains(ext) {
+                return nil
+            }
+            let extLabel = ext.isEmpty ? "unknown" : ".\(ext)"
+            return "Unsupported file type (\(extLabel)). VOBSmith only opens DVD folders (VIDEO_TS) and .iso / .img disc images."
+        }
+
+        guard let entries = try? fm.contentsOfDirectory(atPath: url.path) else {
+            return "Could not read the contents of this folder."
+        }
+
+        if let videoTSName = entries.first(where: { $0.uppercased() == "VIDEO_TS" }) {
+            let videoTSURL = url.appendingPathComponent(videoTSName)
+            var subIsDir: ObjCBool = false
+            if fm.fileExists(atPath: videoTSURL.path, isDirectory: &subIsDir),
+               subIsDir.boolValue,
+               directoryContainsDVDStructure(videoTSURL) {
+                return nil
+            }
+            return "Found a VIDEO_TS folder, but it does not contain valid DVD .IFO/.VOB files."
+        }
+
+        if directoryContainsDVDStructure(url) {
+            return nil
+        }
+
+        return "This folder does not contain a VIDEO_TS folder or DVD .IFO/.VOB files. VOBSmith only opens DVD folders and .iso / .img disc images."
+    }
+
+    private static func directoryContainsDVDStructure(_ dirURL: URL) -> Bool {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else {
+            return false
+        }
+        let upper = entries.map { $0.uppercased() }
+        let hasVideoTSIFO = upper.contains("VIDEO_TS.IFO")
+        let hasVTSIFO = upper.contains(where: { $0.hasPrefix("VTS_") && $0.hasSuffix(".IFO") })
+        let hasVOB = upper.contains(where: { $0.hasSuffix(".VOB") })
+        return hasVideoTSIFO || (hasVTSIFO && hasVOB)
+    }
+
     /// Returns the actual path to pass to HandBrakeCLI / mpv / libdvdread.
     var dvdDevicePath: String {
         if isDiscImage {

@@ -6,7 +6,7 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="VOBSmith"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 BUNDLE_ID="com.vobsmith.app"
-VERSION="${VOBSMITH_VERSION:-0.2.0}"
+VERSION="${VOBSMITH_VERSION:-0.2.1}"
 BUNDLE_DEPS="${BUNDLE_DEPS:-0}"
 
 echo "==> Building $APP_NAME ($VERSION) in release mode..."

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="VOBSmith"
-VERSION="${VOBSMITH_VERSION:-0.2.0}"
+VERSION="${VOBSMITH_VERSION:-0.2.1}"
 DMG_PATH="$DIST_DIR/${APP_NAME}-${VERSION}.dmg"
 STAGE_DIR="$DIST_DIR/dmg-stage"
 

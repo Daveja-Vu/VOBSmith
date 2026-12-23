@@ -25,6 +25,7 @@ struct MPVVideoView: NSViewRepresentable {
 
 final class MPVHostView: NSView {
     private let glLayer: MPVOpenGLLayer
+    private var lastLayoutSize: CGSize = .zero
     var onDoubleClick: (() -> Void)?
 
     init(frame frameRect: NSRect, controller: MPVPlayerController) {
@@ -54,7 +55,10 @@ final class MPVHostView: NSView {
 
     override func layout() {
         super.layout()
-        glLayer.setNeedsDisplay()
+        if bounds.size != lastLayoutSize {
+            lastLayoutSize = bounds.size
+            glLayer.setNeedsDisplay()
+        }
     }
 
     override func mouseDown(with event: NSEvent) {

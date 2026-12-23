@@ -1,5 +1,92 @@
 import SwiftUI
 
+@MainActor
+private final class OutputNameDraftState: ObservableObject {
+    @Published var text: String = ""
+    var activeTitleID: UUID?
+    var commitTask: Task<Void, Never>?
+    var commitAction: ((String) -> Void)?
+
+    func syncIfNeeded(titleID: UUID, committed: String, onCommit: @escaping (String) -> Void) {
+        if activeTitleID != titleID {
+            // Flush previous title's pending edit before switching.
+            flush()
+            activeTitleID = titleID
+            text = committed
+        } else if commitTask == nil && text != committed {
+            text = committed
+        }
+        commitAction = onCommit
+    }
+
+    func scheduleCommit() {
+        commitTask?.cancel()
+        let pendingText = text
+        commitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.commitTask = nil
+            self.commitAction?(pendingText)
+        }
+    }
+
+    func flush() {
+        commitTask?.cancel()
+        commitTask = nil
+        commitAction?(text)
+    }
+}
+
+private struct OutputNameField: View {
+    @EnvironmentObject var appState: AppState
+    let titleID: UUID
+    let prompt: String
+    @Binding var committedText: String
+    @StateObject private var draft = OutputNameDraftState()
+
+    var body: some View {
+        TextField(
+            "Output Name",
+            text: $draft.text,
+            prompt: Text(prompt)
+        )
+        .onAppear {
+            syncAndRegister()
+        }
+        .onChange(of: titleID) { _, _ in
+            syncAndRegister()
+        }
+        .onChange(of: committedText) { _, newValue in
+            if draft.commitTask == nil && draft.text != newValue {
+                draft.text = newValue
+            }
+        }
+        .onChange(of: draft.text) { _, newValue in
+            guard newValue != committedText else { return }
+            draft.scheduleCommit()
+        }
+        .onSubmit {
+            draft.flush()
+        }
+        .onDisappear {
+            draft.flush()
+            appState.pendingOutputNameCommit = nil
+        }
+    }
+
+    private func syncAndRegister() {
+        let binding = $committedText
+        draft.syncIfNeeded(titleID: titleID, committed: committedText) { newText in
+            if binding.wrappedValue != newText {
+                binding.wrappedValue = newText
+            }
+        }
+        appState.pendingOutputNameCommit = { [weak draft] in
+            draft?.flush()
+        }
+    }
+}
+
 struct EncodeSettingsPanel: View {
     @EnvironmentObject var appState: AppState
     @Binding var dvd: DVDSource
@@ -25,10 +112,10 @@ struct EncodeSettingsPanel: View {
     private func selectedTitleSection(title: Binding<DVDTitle>) -> some View {
         let t = title.wrappedValue
         Section {
-            TextField(
-                "Output Name",
-                text: title.customOutputName,
-                prompt: Text(String(format: "%@ - Title %02d", dvd.displayName, t.index))
+            OutputNameField(
+                titleID: t.id,
+                prompt: String(format: "%@ - Title %02d", dvd.displayName, t.index),
+                committedText: title.customOutputName
             )
 
             Picker("Deinterlace", selection: Binding<DeinterlaceMode?>(

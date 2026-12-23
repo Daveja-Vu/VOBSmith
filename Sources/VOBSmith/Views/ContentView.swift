@@ -74,82 +74,75 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $appState.sidebarSelection) {
+        VStack(spacing: 0) {
+            List(selection: $appState.sidebarSelection) {
             Section {
+                ForEach(appState.sources) { dvd in
+                    HStack(spacing: 8) {
+                        Image(systemName: "opticaldisc")
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(dvd.displayName)
+                                .lineLimit(1)
+                            if dvd.isScanning {
+                                Text("Scanning…")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if dvd.scanError != nil {
+                                Text("Scan failed")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            } else {
+                                let analyzingCount = dvd.titles.filter { $0.interlaceStatus == .analyzing }.count
+                                if analyzingCount > 0 {
+                                    let doneCount = dvd.titles.count - analyzingCount
+                                    Text("Analyzing \(doneCount)/\(dvd.titles.count)…")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    let visible = appState.visibleTitles(for: dvd)
+                                    let selCount = visible.filter(\.isSelected).count
+                                    let hiddenCount = max(0, dvd.titles.count - visible.count)
+                                    let hiddenSuffix = hiddenCount > 0 ? " (\(hiddenCount) hidden)" : ""
+                                    Text("\(selCount)/\(visible.count) selected\(hiddenSuffix)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Spacer()
+                        if dvd.isScanning || dvd.titles.contains(where: { $0.interlaceStatus == .analyzing }) {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                    .tag(SidebarSelection.dvd(dvd.id))
+                    .contextMenu {
+                        Button("Rescan DVD") {
+                            appState.scanSource(id: dvd.id)
+                        }
+                        Divider()
+                        Button("Remove", role: .destructive) {
+                            appState.removeSource(dvd.id)
+                        }
+                        if appState.sources.count > 1 {
+                            Button("Remove All DVD Sources", role: .destructive) {
+                                appState.removeAllSources()
+                            }
+                        }
+                    }
+                }
+
                 if appState.sources.isEmpty {
                     Text("Drop VIDEO_TS folders or .iso files here")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
-                } else {
-                    ForEach(appState.sources) { dvd in
-                        HStack(spacing: 8) {
-                            Image(systemName: "opticaldisc")
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(dvd.displayName)
-                                    .lineLimit(1)
-                                if dvd.isScanning {
-                                    Text("Scanning…")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                } else if dvd.scanError != nil {
-                                    Text("Scan failed")
-                                        .font(.caption2)
-                                        .foregroundStyle(.red)
-                                } else {
-                                    let analyzingCount = dvd.titles.filter { $0.interlaceStatus == .analyzing }.count
-                                    if analyzingCount > 0 {
-                                        let doneCount = dvd.titles.count - analyzingCount
-                                        Text("Analyzing \(doneCount)/\(dvd.titles.count)…")
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    } else {
-                                        let selCount = appState.visibleTitles(for: dvd).filter(\.isSelected).count
-                                        Text("\(selCount)/\(dvd.titles.count) titles selected")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            Spacer()
-                            if dvd.isScanning || dvd.titles.contains(where: { $0.interlaceStatus == .analyzing }) {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                        }
-                        .tag(SidebarSelection.dvd(dvd.id))
-                        .contextMenu {
-                            Button("Rescan DVD") {
-                                appState.scanSource(id: dvd.id)
-                            }
-                            Divider()
-                            Button("Remove", role: .destructive) {
-                                appState.removeSource(dvd.id)
-                            }
-                            if appState.sources.count > 1 {
-                                Button("Remove All DVD Sources", role: .destructive) {
-                                    appState.removeAllSources()
-                                }
-                            }
-                        }
-                    }
                 }
             } header: {
-                HStack {
-                    Text("DVD Sources")
-                    Spacer()
-                    if !appState.sources.isEmpty {
-                        Button("Clear All") {
-                            appState.removeAllSources()
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .help("Remove all loaded DVD sources")
-                    }
-                }
+                Text("DVD Sources")
             }
+            .collapsible(false)
 
             Section("Encoding") {
                 HStack {
@@ -172,8 +165,28 @@ struct ContentView: View {
                 }
                 .tag(SidebarSelection.queue)
             }
+            .collapsible(false)
+            }
+            .listStyle(.sidebar)
+
+            if !appState.sources.isEmpty {
+                Divider()
+                HStack {
+                    Button(role: .destructive) {
+                        appState.removeAllSources()
+                    } label: {
+                        Label("Clear All Sources", systemImage: "trash")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove all loaded DVD sources")
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+            }
         }
-        .listStyle(.sidebar)
     }
 
     @ViewBuilder
@@ -233,23 +246,33 @@ struct ContentView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        var matched = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            matched = true
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var collectedURLs: [URL] = []
+
+        for provider in fileProviders {
+            group.enter()
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
                 guard let data = item as? Data,
                       let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                var isDir: ObjCBool = false
-                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-                let isSupportedImage = DVDSource.supportedImageExtensions.contains(url.pathExtension.lowercased())
-                if exists && (isDir.boolValue || isSupportedImage) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        appState.addFolders([url])
-                    }
-                }
+                lock.lock()
+                collectedURLs.append(url)
+                lock.unlock()
             }
         }
-        return matched
+
+        group.notify(queue: .main) {
+            let urls = collectedURLs
+            guard !urls.isEmpty else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                appState.addFolders(urls)
+            }
+        }
+        return true
     }
 }
 
@@ -410,7 +433,9 @@ struct DVDWorkspaceView: View {
                         }
                     } else {
                         let visible = appState.visibleTitles(for: dvd)
-                        Text("\(visible.filter(\.isSelected).count) of \(visible.count) titles selected")
+                        let hiddenCount = max(0, dvd.titles.count - visible.count)
+                        let hiddenSuffix = hiddenCount > 0 ? " (\(hiddenCount) hidden)" : ""
+                        Text("\(visible.filter(\.isSelected).count) of \(visible.count) titles selected\(hiddenSuffix)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -39,6 +39,8 @@ final class AppState: ObservableObject {
     private var didEnterNativeFullScreen = false
     private var escapeKeyMonitor: Any?
     private var bannerDismissTask: Task<Void, Never>?
+    /// Flushes any debounced Output Name text field edits into `sources` before queueing/merging.
+    var pendingOutputNameCommit: (() -> Void)?
 
     init() {
         signal(SIGPIPE, SIG_IGN)
@@ -258,7 +260,14 @@ final class AppState: ObservableObject {
     }
 
     func addFolders(_ urls: [URL]) {
+        var invalidItems: [(name: String, reason: String)] = []
+
         for url in urls {
+            if let errorReason = DVDSource.validationError(for: url) {
+                invalidItems.append((name: url.lastPathComponent, reason: errorReason))
+                continue
+            }
+
             // Avoid duplicates by resolved device path
             let candidate = DVDSource(folderURL: url, settings: defaultSettings, isScanning: true)
             if let existing = sources.first(where: { $0.dvdDevicePath == candidate.dvdDevicePath }) {
@@ -269,6 +278,26 @@ final class AppState: ObservableObject {
             sidebarSelection = .dvd(candidate.id)
             scanSource(id: candidate.id)
         }
+
+        if !invalidItems.isEmpty {
+            presentInvalidSourceAlert(invalidItems)
+        }
+    }
+
+    private func presentInvalidSourceAlert(_ items: [(name: String, reason: String)]) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if items.count == 1, let item = items.first {
+            alert.messageText = "Not a Valid DVD Source"
+            alert.informativeText = "“\(item.name)” could not be opened.\n\n\(item.reason)"
+        } else {
+            alert.messageText = "Some Items Are Not Valid DVD Sources"
+            let lines = items.prefix(8).map { "• \($0.name)" }.joined(separator: "\n")
+            let extra = items.count > 8 ? "\n…and \(items.count - 8) more." : ""
+            alert.informativeText = "The following items were skipped because VOBSmith only opens DVD folders (VIDEO_TS) and .iso / .img disc images:\n\n\(lines)\(extra)"
+        }
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     func removeSource(_ id: UUID) {
@@ -430,8 +459,12 @@ final class AppState: ObservableObject {
     }
 
     func prepareMergeSession(for dvd: DVDSource, titles: [DVDTitle]) {
-        mergeSessionDVDID = dvd.id
-        mergeSessionTitles = titles
+        pendingOutputNameCommit?()
+        let latestDVD = sources.first(where: { $0.id == dvd.id }) ?? dvd
+        let titleIDs = Set(titles.map(\.id))
+        let latestTitles = latestDVD.titles.filter { titleIDs.contains($0.id) }
+        mergeSessionDVDID = latestDVD.id
+        mergeSessionTitles = latestTitles.isEmpty ? titles : latestTitles
         mergeSessionID = UUID()
     }
 
@@ -515,11 +548,14 @@ final class AppState: ObservableObject {
     }
 
     func enqueueSingleTitle(_ title: DVDTitle, for dvdID: UUID) {
+        pendingOutputNameCommit?()
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
-        enqueueTitles([title], for: dvd)
+        let latestTitle = dvd.titles.first(where: { $0.id == title.id }) ?? title
+        enqueueTitles([latestTitle], for: dvd)
     }
 
     func enqueueSelectedTitles(for dvdID: UUID) {
+        pendingOutputNameCommit?()
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let selected = visibleTitles(for: dvd).filter { $0.isSelected }
         guard !selected.isEmpty else {
