@@ -243,7 +243,30 @@ enum OverwritePolicy: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
+enum ProcessingMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case encode = "encode"
+    case remux = "remux"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .encode: return "Encode"
+        case .remux: return "Remux Only (Lossless)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .encode: return "Encode"
+        case .remux: return "Remux Only"
+        }
+    }
+}
+
 struct EncodeSettings: Hashable, Codable, Sendable {
+    var processingMode: ProcessingMode = .encode
+    var remuxIncludeSubtitles: Bool = true
     var container: ContainerFormat = .mkv
     var videoCodec: VideoCodec = .hevc
     var encoderBackend: VideoEncoderBackend = .hardware
@@ -264,6 +287,7 @@ struct EncodeSettings: Hashable, Codable, Sendable {
     var preserveChapters: Bool = true
     var createDVDSubfolder: Bool = true
     var autoStartQueue: Bool = false
+    var clearQueueOnExit: Bool = false
     var overwritePolicy: OverwritePolicy = .ask
     var notifyOnQueueComplete: Bool = true
     var playSoundOnComplete: Bool = true
@@ -273,6 +297,8 @@ struct EncodeSettings: Hashable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        processingMode = try c.decodeIfPresent(ProcessingMode.self, forKey: .processingMode) ?? .encode
+        remuxIncludeSubtitles = try c.decodeIfPresent(Bool.self, forKey: .remuxIncludeSubtitles) ?? true
         container = try c.decodeIfPresent(ContainerFormat.self, forKey: .container) ?? .mkv
         videoCodec = try c.decodeIfPresent(VideoCodec.self, forKey: .videoCodec) ?? .hevc
         encoderBackend = try c.decodeIfPresent(VideoEncoderBackend.self, forKey: .encoderBackend) ?? .hardware
@@ -291,6 +317,7 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         preserveChapters = try c.decodeIfPresent(Bool.self, forKey: .preserveChapters) ?? true
         createDVDSubfolder = try c.decodeIfPresent(Bool.self, forKey: .createDVDSubfolder) ?? true
         autoStartQueue = try c.decodeIfPresent(Bool.self, forKey: .autoStartQueue) ?? false
+        clearQueueOnExit = try c.decodeIfPresent(Bool.self, forKey: .clearQueueOnExit) ?? false
         overwritePolicy = try c.decodeIfPresent(OverwritePolicy.self, forKey: .overwritePolicy) ?? .ask
         notifyOnQueueComplete = try c.decodeIfPresent(Bool.self, forKey: .notifyOnQueueComplete) ?? true
         playSoundOnComplete = try c.decodeIfPresent(Bool.self, forKey: .playSoundOnComplete) ?? true
@@ -347,7 +374,14 @@ struct EncodeSettings: Hashable, Codable, Sendable {
         }
     }
 
+    var effectiveContainer: ContainerFormat {
+        processingMode == .remux ? .mkv : container
+    }
+
     var encoderSummaryBadge: String {
+        if processingMode == .remux {
+            return "Lossless MKV • Stream Copy"
+        }
         let depth = effective10Bit ? "10-bit" : "8-bit"
         let backend: String
         switch (videoCodec, effectiveEncoderBackend) {
@@ -386,6 +420,7 @@ struct EncodePreset: Identifiable, Hashable, Codable, Sendable {
         result.outputDirectoryPath = base.outputDirectoryPath
         result.createDVDSubfolder = base.createDVDSubfolder
         result.autoStartQueue = base.autoStartQueue
+        result.clearQueueOnExit = base.clearQueueOnExit
         result.overwritePolicy = base.overwritePolicy
         result.notifyOnQueueComplete = base.notifyOnQueueComplete
         result.playSoundOnComplete = base.playSoundOnComplete
@@ -438,6 +473,12 @@ struct EncodePreset: Identifiable, Hashable, Codable, Sendable {
         losslessAudio.includeAllAudioTracks = true
         losslessAudio.cropMode = .none
 
+        var losslessRemux = EncodeSettings()
+        losslessRemux.processingMode = .remux
+        losslessRemux.container = .mkv
+        losslessRemux.remuxIncludeSubtitles = true
+        losslessRemux.preserveChapters = true
+
         return [
             EncodePreset(
                 id: UUID(uuidString: "11111111-1111-1111-1111-111111111101")!,
@@ -462,6 +503,12 @@ struct EncodePreset: Identifiable, Hashable, Codable, Sendable {
                 name: "Full Frame + Original Audio (MKV)",
                 isBuiltIn: true,
                 settings: losslessAudio
+            ),
+            EncodePreset(
+                id: UUID(uuidString: "11111111-1111-1111-1111-111111111105")!,
+                name: "Lossless Remux (MKV — No Re-Encode)",
+                isBuiltIn: true,
+                settings: losslessRemux
             )
         ]
     }()
@@ -556,6 +603,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
     let subtitleTracks: [DVDSubtitleTrack]
     let startChapter: Int?
     let endChapter: Int?
+    let clipStartSeconds: Double?
+    let clipEndSeconds: Double?
+    let combinedClips: [ClipRange]?
+    let chapters: [DVDChapter]
     var allowOverwrite: Bool = false
     var mergeConfig: MergeConfig? = nil
 
@@ -584,6 +635,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         subtitleTracks: [DVDSubtitleTrack] = [],
         startChapter: Int? = nil,
         endChapter: Int? = nil,
+        clipStartSeconds: Double? = nil,
+        clipEndSeconds: Double? = nil,
+        combinedClips: [ClipRange]? = nil,
+        chapters: [DVDChapter] = [],
         allowOverwrite: Bool = false,
         mergeConfig: MergeConfig? = nil
     ) {
@@ -600,6 +655,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         self.subtitleTracks = subtitleTracks
         self.startChapter = startChapter
         self.endChapter = endChapter
+        self.clipStartSeconds = clipStartSeconds
+        self.clipEndSeconds = clipEndSeconds
+        self.combinedClips = combinedClips
+        self.chapters = chapters
         self.allowOverwrite = allowOverwrite
         self.mergeConfig = mergeConfig
     }
@@ -619,6 +678,10 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         subtitleTracks = try c.decodeIfPresent([DVDSubtitleTrack].self, forKey: .subtitleTracks) ?? []
         startChapter = try c.decodeIfPresent(Int.self, forKey: .startChapter)
         endChapter = try c.decodeIfPresent(Int.self, forKey: .endChapter)
+        clipStartSeconds = try c.decodeIfPresent(Double.self, forKey: .clipStartSeconds)
+        clipEndSeconds = try c.decodeIfPresent(Double.self, forKey: .clipEndSeconds)
+        combinedClips = try c.decodeIfPresent([ClipRange].self, forKey: .combinedClips)
+        chapters = try c.decodeIfPresent([DVDChapter].self, forKey: .chapters) ?? []
         allowOverwrite = try c.decodeIfPresent(Bool.self, forKey: .allowOverwrite) ?? false
         mergeConfig = try c.decodeIfPresent(MergeConfig.self, forKey: .mergeConfig)
         status = try c.decodeIfPresent(JobStatus.self, forKey: .status) ?? .queued
@@ -635,6 +698,18 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
 
     var isMergedJob: Bool {
         mergeConfig != nil
+    }
+
+    var isRemuxJob: Bool {
+        settings.processingMode == .remux && !isMergedJob
+    }
+
+    var hasCustomClipRange: Bool {
+        clipStartSeconds != nil || clipEndSeconds != nil
+    }
+
+    var isCombinedClipsJob: Bool {
+        (combinedClips?.count ?? 0) >= 2
     }
 
     var outputFilename: String {

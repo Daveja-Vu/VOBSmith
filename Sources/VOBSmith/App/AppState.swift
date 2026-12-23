@@ -61,6 +61,7 @@ final class AppState: ObservableObject {
         }
         self.queueManager.notifyOnComplete = self.defaultSettings.notifyOnQueueComplete
         self.queueManager.playSoundOnComplete = self.defaultSettings.playSoundOnComplete
+        self.queueManager.clearQueueOnExit = self.defaultSettings.clearQueueOnExit
         if let rawSort = defaults.string(forKey: titleSortOrderKey),
            let sort = TitleSortOrder(rawValue: rawSort) {
             self.titleSortOrder = sort
@@ -152,6 +153,7 @@ final class AppState: ObservableObject {
     func saveDefaultSettings() {
         queueManager.notifyOnComplete = defaultSettings.notifyOnQueueComplete
         queueManager.playSoundOnComplete = defaultSettings.playSoundOnComplete
+        queueManager.clearQueueOnExit = defaultSettings.clearQueueOnExit
         if let data = try? JSONEncoder().encode(defaultSettings) {
             UserDefaults.standard.set(data, forKey: settingsKey)
         }
@@ -548,6 +550,7 @@ final class AppState: ObservableObject {
         }
         var updatedDefaults = dvd.settings
         updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
+        updatedDefaults.clearQueueOnExit = defaultSettings.clearQueueOnExit
         updatedDefaults.overwritePolicy = defaultSettings.overwritePolicy
         defaultSettings = updatedDefaults
         saveDefaultSettings()
@@ -577,6 +580,7 @@ final class AppState: ObservableObject {
         let targetDir = dvd.settings.createDVDSubfolder
             ? baseDir.appendingPathComponent(dvd.effectiveSubfolderName, isDirectory: true)
             : baseDir
+        let fileExt = dvd.settings.effectiveContainer.fileExtension
 
         let pendingQueuePaths = Set(
             queueManager.jobs
@@ -584,22 +588,122 @@ final class AppState: ObservableObject {
                 .map(\.outputFilePath)
         )
 
-        var proposedPaths: [String] = []
+        struct PlannedItem {
+            let title: DVDTitle
+            let outputPath: String
+            let startChapter: Int?
+            let endChapter: Int?
+            let clipStartSeconds: Double?
+            let clipEndSeconds: Double?
+            let combinedClips: [ClipRange]?
+            let durationSeconds: Double
+        }
+
+        var planned: [PlannedItem] = []
         var conflictingFilenames: [String] = []
         var seenInBatch = Set<String>()
 
         for title in titles {
             let baseName = title.effectiveOutputBaseName(dvdName: dvd.displayName)
-            let fileURL = targetDir.appendingPathComponent("\(baseName).\(dvd.settings.container.fileExtension)")
-            let path = fileURL.path
-            proposedPaths.append(path)
-
-            let existsOnDisk = FileManager.default.fileExists(atPath: path)
-            let existsInQueue = pendingQueuePaths.contains(path) || seenInBatch.contains(path)
-            if existsOnDisk || existsInQueue {
-                conflictingFilenames.append(fileURL.lastPathComponent)
+            if title.hasAnyClips {
+                let clips = title.allClipsForQueue
+                if title.combineClipsIntoSingleFile && clips.count > 1 {
+                    let fileURL = targetDir.appendingPathComponent("\(baseName).\(fileExt)")
+                    let path = fileURL.path
+                    let totalDur = clips.reduce(0.0) { $0 + $1.durationSeconds }
+                    planned.append(PlannedItem(
+                        title: title,
+                        outputPath: path,
+                        startChapter: nil,
+                        endChapter: nil,
+                        clipStartSeconds: nil,
+                        clipEndSeconds: nil,
+                        combinedClips: clips,
+                        durationSeconds: max(1, totalDur)
+                    ))
+                    let existsOnDisk = FileManager.default.fileExists(atPath: path)
+                    let existsInQueue = pendingQueuePaths.contains(path) || seenInBatch.contains(path)
+                    if existsOnDisk || existsInQueue {
+                        conflictingFilenames.append(fileURL.lastPathComponent)
+                    }
+                    seenInBatch.insert(path)
+                } else {
+                    for (clipIdx, clip) in clips.enumerated() {
+                        let trimmedClipName = clip.customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let stem: String
+                        if !trimmedClipName.isEmpty {
+                            stem = DVDTitle.sanitizeFilename(trimmedClipName)
+                        } else if clips.count == 1 {
+                            stem = baseName
+                        } else {
+                            stem = String(format: "%@ - Clip %02d", baseName, clipIdx + 1)
+                        }
+                        let fileURL = targetDir.appendingPathComponent("\(stem).\(fileExt)")
+                        let path = fileURL.path
+                        planned.append(PlannedItem(
+                            title: title,
+                            outputPath: path,
+                            startChapter: nil,
+                            endChapter: nil,
+                            clipStartSeconds: clip.startSeconds,
+                            clipEndSeconds: clip.endSeconds,
+                            combinedClips: nil,
+                            durationSeconds: clip.durationSeconds
+                        ))
+                        let existsOnDisk = FileManager.default.fileExists(atPath: path)
+                        let existsInQueue = pendingQueuePaths.contains(path) || seenInBatch.contains(path)
+                        if existsOnDisk || existsInQueue {
+                            conflictingFilenames.append(fileURL.lastPathComponent)
+                        }
+                        seenInBatch.insert(path)
+                    }
+                }
+            } else if title.splitByChapter && title.chapters.count > 1 {
+                let maxCh = title.chapters.count
+                let startCh = max(1, min(title.startChapter ?? 1, maxCh))
+                let endCh = max(startCh, min(title.endChapter ?? maxCh, maxCh))
+                for ch in startCh...endCh {
+                    let chName = String(format: "%@ - Ch %02d.%@", baseName, ch, fileExt)
+                    let fileURL = targetDir.appendingPathComponent(chName)
+                    let path = fileURL.path
+                    let chDur = (ch - 1 < title.chapters.count) ? title.chapters[ch - 1].durationSeconds : title.durationSeconds
+                    planned.append(PlannedItem(
+                        title: title,
+                        outputPath: path,
+                        startChapter: ch,
+                        endChapter: ch,
+                        clipStartSeconds: nil,
+                        clipEndSeconds: nil,
+                        combinedClips: nil,
+                        durationSeconds: max(1, chDur)
+                    ))
+                    let existsOnDisk = FileManager.default.fileExists(atPath: path)
+                    let existsInQueue = pendingQueuePaths.contains(path) || seenInBatch.contains(path)
+                    if existsOnDisk || existsInQueue {
+                        conflictingFilenames.append(fileURL.lastPathComponent)
+                    }
+                    seenInBatch.insert(path)
+                }
+            } else {
+                let fileURL = targetDir.appendingPathComponent("\(baseName).\(fileExt)")
+                let path = fileURL.path
+                planned.append(PlannedItem(
+                    title: title,
+                    outputPath: path,
+                    startChapter: title.startChapter,
+                    endChapter: title.endChapter,
+                    clipStartSeconds: nil,
+                    clipEndSeconds: nil,
+                    combinedClips: nil,
+                    durationSeconds: title.durationSeconds
+                ))
+                let existsOnDisk = FileManager.default.fileExists(atPath: path)
+                let existsInQueue = pendingQueuePaths.contains(path) || seenInBatch.contains(path)
+                if existsOnDisk || existsInQueue {
+                    conflictingFilenames.append(fileURL.lastPathComponent)
+                }
+                seenInBatch.insert(path)
             }
-            seenInBatch.insert(path)
         }
 
         enum Resolution {
@@ -620,12 +724,12 @@ final class AppState: ObservableObject {
                 alert.alertStyle = .warning
                 if conflictingFilenames.count == 1 {
                     alert.messageText = "\"\(conflictingFilenames[0])\" already exists."
-                    alert.informativeText = "Do you want to keep both files by auto-numbering the new encode, or overwrite the existing file?"
+                    alert.informativeText = "Do you want to keep both files by auto-numbering the new output, or overwrite the existing file?"
                 } else {
                     let preview = conflictingFilenames.prefix(4).joined(separator: "\n• ")
                     let extra = conflictingFilenames.count > 4 ? "\n• …and \(conflictingFilenames.count - 4) more" : ""
                     alert.messageText = "\(conflictingFilenames.count) output files already exist."
-                    alert.informativeText = "• \(preview)\(extra)\n\nDo you want to keep both files by auto-numbering the new encodes, or overwrite the existing files?"
+                    alert.informativeText = "• \(preview)\(extra)\n\nDo you want to keep both files by auto-numbering the new outputs, or overwrite the existing files?"
                 }
                 alert.addButton(withTitle: "Keep Both (Auto-Number)")
                 alert.addButton(withTitle: "Overwrite Existing")
@@ -650,43 +754,49 @@ final class AppState: ObservableObject {
         var reservedPaths = pendingQueuePaths
         let allowOverwrite = (resolution == .overwrite)
 
-        let jobs: [QueueJob] = zip(titles, proposedPaths).map { title, rawPath in
+        let jobs: [QueueJob] = planned.map { item in
             let finalPath: String
             if resolution == .keepBoth {
-                finalPath = EncodeQueueManager.uniqueOutputPath(for: rawPath, avoiding: reservedPaths)
+                finalPath = EncodeQueueManager.uniqueOutputPath(for: item.outputPath, avoiding: reservedPaths)
             } else {
-                finalPath = rawPath
+                finalPath = item.outputPath
             }
             reservedPaths.insert(finalPath)
 
-            let deint = title.deinterlaceOverride ?? dvd.settings.deinterlaceMode
+            let deint = item.title.deinterlaceOverride ?? dvd.settings.deinterlaceMode
             return QueueJob(
                 id: UUID(),
                 dvdName: dvd.displayName,
                 dvdDevicePath: dvd.dvdDevicePath,
-                titleIndex: title.index,
-                titleDurationSeconds: title.durationSeconds,
+                titleIndex: item.title.index,
+                titleDurationSeconds: item.durationSeconds,
                 outputFilePath: finalPath,
                 settings: dvd.settings,
                 effectiveDeinterlace: deint,
-                audioTrackNumber: title.effectiveAudioTrackNumber,
-                allAudioTrackNumbers: title.audioTracks.map(\.trackNumber),
-                subtitleTracks: title.subtitleTracks,
-                startChapter: title.startChapter,
-                endChapter: title.endChapter,
+                audioTrackNumber: item.title.effectiveAudioTrackNumber,
+                allAudioTrackNumbers: item.title.audioTracks.map(\.trackNumber),
+                subtitleTracks: item.title.subtitleTracks,
+                startChapter: item.startChapter,
+                endChapter: item.endChapter,
+                clipStartSeconds: item.clipStartSeconds,
+                clipEndSeconds: item.clipEndSeconds,
+                combinedClips: item.combinedClips,
+                chapters: item.title.chapters,
                 allowOverwrite: allowOverwrite
             )
         }
 
         let autoStart = defaultSettings.autoStartQueue
         queueManager.enqueue(jobs, autoStart: autoStart)
+        let noun = dvd.settings.processingMode == .remux ? "remux" : "encode"
         if autoStart {
-            showStatusBanner("Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") from \(dvd.displayName) to the queue.")
+            showStatusBanner("Added \(jobs.count) \(noun) job\(jobs.count == 1 ? "" : "s") from \(dvd.displayName) to the queue.")
         } else {
-            showStatusBanner("Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") to the queue (click Start Queue when ready).")
+            showStatusBanner("Added \(jobs.count) \(noun) job\(jobs.count == 1 ? "" : "s") to the queue (click Start Queue when ready).")
         }
         var updatedDefaults = dvd.settings
         updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
+        updatedDefaults.clearQueueOnExit = defaultSettings.clearQueueOnExit
         updatedDefaults.overwritePolicy = defaultSettings.overwritePolicy
         defaultSettings = updatedDefaults
         saveDefaultSettings()

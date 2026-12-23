@@ -69,7 +69,13 @@ struct QueueView: View {
                 Button("Clear Finished") {
                     queueManager.clearFinishedJobs()
                 }
-                .disabled(queueManager.jobs.allSatisfy { !$0.status.isTerminal })
+                .disabled(queueManager.jobs.allSatisfy { $0.status != .completed && $0.status != .cancelled })
+
+                Button("Clear All") {
+                    queueManager.clearAllJobs()
+                }
+                .disabled(queueManager.jobs.allSatisfy { $0.status == .encoding })
+                .help("Remove all queued, completed, failed, and cancelled jobs")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -174,8 +180,42 @@ private struct QueueJobRow: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    } else if job.isRemuxJob {
+                        let rangeLabel: String = {
+                            if let clips = job.combinedClips, clips.count > 1 {
+                                return " • \(clips.count) clips combined"
+                            }
+                            if job.hasCustomClipRange {
+                                let s = DVDChapter.formatTime(job.clipStartSeconds ?? 0)
+                                let e = DVDChapter.formatTime(job.clipEndSeconds ?? job.titleDurationSeconds)
+                                return " • \(s)–\(e)"
+                            }
+                            if let s = job.startChapter, let e = job.endChapter {
+                                return s == e ? " • Ch \(s)" : " • Ch \(s)–\(e)"
+                            }
+                            return ""
+                        }()
+                        let subLabel = job.settings.remuxIncludeSubtitles ? " • +Subtitles" : " • No Subtitles"
+                        Text("\(job.dvdName) • Title \(job.titleIndex)\(rangeLabel) • Lossless Remux (MKV)\(subLabel)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     } else {
-                        Text("\(job.dvdName) • Title \(job.titleIndex) • \(job.settings.encoderSummaryBadge) • \(job.settings.qualityShortLabel) • \(job.effectiveDeinterlace.shortLabel) • \(job.settings.audioCodec.displayName)")
+                        let rangeLabel: String = {
+                            if let clips = job.combinedClips, clips.count > 1 {
+                                return " • \(clips.count) clips combined"
+                            }
+                            if job.hasCustomClipRange {
+                                let s = DVDChapter.formatTime(job.clipStartSeconds ?? 0)
+                                let e = DVDChapter.formatTime(job.clipEndSeconds ?? job.titleDurationSeconds)
+                                return " • \(s)–\(e)"
+                            }
+                            if let s = job.startChapter, let e = job.endChapter {
+                                return s == e ? " • Ch \(s)" : " • Ch \(s)–\(e)"
+                            }
+                            return ""
+                        }()
+                        Text("\(job.dvdName) • Title \(job.titleIndex)\(rangeLabel) • \(job.settings.encoderSummaryBadge) • \(job.settings.qualityShortLabel) • \(job.effectiveDeinterlace.shortLabel) • \(job.settings.audioCodec.displayName)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -234,7 +274,7 @@ private struct QueueJobRow: View {
                         Text(detail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if job.isMergedJob {
+                        if job.isMergedJob || job.isRemuxJob || job.isCombinedClipsJob {
                             HStack(spacing: 10) {
                                 ProgressView(value: job.progress)
                                     .progressViewStyle(.linear)

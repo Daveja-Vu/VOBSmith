@@ -163,6 +163,8 @@ struct AppSettingsView: View {
 
                 Toggle("Start Queue Automatically When Adding Titles", isOn: $appState.defaultSettings.autoStartQueue)
 
+                Toggle("Clear Queue on Exit", isOn: $appState.defaultSettings.clearQueueOnExit)
+
                 Picker("Existing Files", selection: $appState.defaultSettings.overwritePolicy) {
                     ForEach(OverwritePolicy.allCases) { policy in
                         Text(policy.displayName).tag(policy)

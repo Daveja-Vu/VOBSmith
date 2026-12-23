@@ -6,15 +6,18 @@ import CVOBSmithBridge
 struct MPVVideoView: NSViewRepresentable {
     let controller: MPVPlayerController
     var onDoubleClick: (() -> Void)? = nil
+    var onFrameStep: ((Bool) -> Void)? = nil
 
     func makeNSView(context: Context) -> MPVHostView {
         let view = MPVHostView(frame: .zero, controller: controller)
         view.onDoubleClick = onDoubleClick
+        view.onFrameStep = onFrameStep
         return view
     }
 
     func updateNSView(_ nsView: MPVHostView, context: Context) {
         nsView.onDoubleClick = onDoubleClick
+        nsView.onFrameStep = onFrameStep
         nsView.updateBackingScale()
     }
 
@@ -26,7 +29,9 @@ struct MPVVideoView: NSViewRepresentable {
 final class MPVHostView: NSView {
     private let glLayer: MPVOpenGLLayer
     private var lastLayoutSize: CGSize = .zero
+    private var preciseScrollAccumulator: CGFloat = 0
     var onDoubleClick: (() -> Void)?
+    var onFrameStep: ((Bool) -> Void)?
 
     init(frame frameRect: NSRect, controller: MPVPlayerController) {
         self.glLayer = MPVOpenGLLayer(controller: controller)
@@ -66,6 +71,38 @@ final class MPVHostView: NSView {
             onDoubleClick?()
         } else {
             super.mouseDown(with: event)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let onFrameStep else {
+            super.scrollWheel(with: event)
+            return
+        }
+
+        // Ignore inertial coasting on trackpads/Magic Mouse so stepping stops when fingers lift.
+        if event.momentumPhase != [] {
+            return
+        }
+
+        let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+            ? event.scrollingDeltaY
+            : event.scrollingDeltaX
+        guard delta != 0 else { return }
+
+        if event.hasPreciseScrollingDeltas {
+            if event.phase == .began {
+                preciseScrollAccumulator = 0
+            }
+            preciseScrollAccumulator += delta
+            let threshold: CGFloat = 12.0
+            while abs(preciseScrollAccumulator) >= threshold {
+                let forward = preciseScrollAccumulator < 0
+                preciseScrollAccumulator += forward ? threshold : -threshold
+                onFrameStep(forward)
+            }
+        } else {
+            onFrameStep(delta < 0)
         }
     }
 

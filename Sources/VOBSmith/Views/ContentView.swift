@@ -346,6 +346,41 @@ struct DVDWorkspaceView: View {
                     isFullScreen: appState.isPlayerFullScreen,
                     onToggleFullScreen: {
                         appState.togglePlayerFullScreen()
+                    },
+                    onSetClipIn: { time in
+                        guard let selID = appState.selectedTitleID,
+                              let idx = dvd.titles.firstIndex(where: { $0.id == selID }) else { return }
+                        let clamped = max(0, min(time, dvd.titles[idx].durationSeconds))
+                        dvd.titles[idx].clipStartSeconds = clamped
+                        if let existingEnd = dvd.titles[idx].clipEndSeconds, existingEnd <= clamped {
+                            dvd.titles[idx].clipEndSeconds = nil
+                        }
+                    },
+                    onSetClipOut: { time in
+                        guard let selID = appState.selectedTitleID,
+                              let idx = dvd.titles.firstIndex(where: { $0.id == selID }) else { return }
+                        let clamped = max(0, min(time, dvd.titles[idx].durationSeconds))
+                        dvd.titles[idx].clipEndSeconds = clamped
+                        if let existingStart = dvd.titles[idx].clipStartSeconds, existingStart >= clamped {
+                            dvd.titles[idx].clipStartSeconds = nil
+                        }
+                    },
+                    onAddClip: {
+                        guard let selID = appState.selectedTitleID,
+                              let idx = dvd.titles.firstIndex(where: { $0.id == selID }),
+                              dvd.titles[idx].hasCustomClipRange else { return }
+                        let start = dvd.titles[idx].effectiveClipStart
+                        let end = dvd.titles[idx].effectiveClipEnd
+                        guard end > start + 0.25 else { return }
+                        dvd.titles[idx].savedClips.append(ClipRange(startSeconds: start, endSeconds: end))
+                        dvd.titles[idx].clipStartSeconds = nil
+                        dvd.titles[idx].clipEndSeconds = nil
+                    },
+                    onClearClip: {
+                        guard let selID = appState.selectedTitleID,
+                              let idx = dvd.titles.firstIndex(where: { $0.id == selID }) else { return }
+                        dvd.titles[idx].clipStartSeconds = nil
+                        dvd.titles[idx].clipEndSeconds = nil
                     }
                 )
 
@@ -512,8 +547,9 @@ struct DVDWorkspaceView: View {
                     Button {
                         appState.enqueueSelectedTitles(for: dvd.id)
                     } label: {
+                        let verb = dvd.settings.processingMode == .remux ? "Remux" : "Queue"
                         Label(
-                            "Queue \(selectedCount) Selected Title\(selectedCount == 1 ? "" : "s")",
+                            "\(verb) \(selectedCount) Selected Title\(selectedCount == 1 ? "" : "s")",
                             systemImage: "plus.circle.fill"
                         )
                         .frame(maxWidth: .infinity)

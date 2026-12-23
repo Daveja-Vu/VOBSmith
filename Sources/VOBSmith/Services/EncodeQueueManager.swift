@@ -1,6 +1,58 @@
 import Foundation
 import AppKit
 import UserNotifications
+import CVOBSmithBridge
+
+private final class RemuxStreamContext: @unchecked Sendable {
+    let writeFD: Int32
+    let lock = NSLock()
+    private var cancelled = false
+    private var lastReportTime: CFAbsoluteTime = 0
+    let onProgress: (Double) -> Void
+
+    init(writeFD: Int32, onProgress: @escaping (Double) -> Void) {
+        self.writeFD = writeFD
+        self.onProgress = onProgress
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func writeAll(data: UnsafePointer<UInt8>, len: Int) -> Bool {
+        var offset = 0
+        while offset < len {
+            if isCancelled { return false }
+            let n = Darwin.write(writeFD, data.advanced(by: offset), len - offset)
+            if n > 0 {
+                offset += n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    func reportProgress(sectorsDone: UInt64, totalSectors: UInt64) {
+        guard totalSectors > 0 else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastReportTime >= 0.15 || sectorsDone >= totalSectors {
+            lastReportTime = now
+            let frac = min(1.0, Double(sectorsDone) / Double(totalSectors))
+            onProgress(frac)
+        }
+    }
+}
 
 @MainActor
 final class EncodeQueueManager: ObservableObject {
@@ -12,9 +64,11 @@ final class EncodeQueueManager: ObservableObject {
 
     var notifyOnComplete: Bool = true
     var playSoundOnComplete: Bool = true
+    var clearQueueOnExit: Bool = false
 
     private var activeProcess: Process?
     private var activeJobID: UUID?
+    private var activeRemuxContext: RemuxStreamContext?
     private var sleepActivity: NSObjectProtocol?
     private var batchFailedCount: Int = 0
     private let queueFileURL: URL
@@ -85,6 +139,7 @@ final class EncodeQueueManager: ObservableObject {
     }
 
     func cancelActiveJob() {
+        activeRemuxContext?.cancel()
         guard let process = activeProcess, let jobID = activeJobID else { return }
         if isPaused, process.isRunning {
             // Must resume before SIGTERM so the process can handle termination
@@ -152,6 +207,13 @@ final class EncodeQueueManager: ObservableObject {
     func clearFinishedJobs() {
         jobs.removeAll { $0.status == .completed || $0.status == .cancelled }
         saveQueue()
+        updateDockBadge()
+    }
+
+    func clearAllJobs() {
+        jobs.removeAll { $0.status != .encoding }
+        saveQueue()
+        updateDockBadge()
     }
 
     func moveJobs(from source: IndexSet, to destination: Int) {
@@ -160,6 +222,7 @@ final class EncodeQueueManager: ObservableObject {
     }
 
     func shutdown() {
+        activeRemuxContext?.cancel()
         if let process = activeProcess, process.isRunning {
             if isPaused {
                 kill(process.processIdentifier, SIGCONT)
@@ -167,6 +230,9 @@ final class EncodeQueueManager: ObservableObject {
             process.terminate()
         }
         endSleepPrevention()
+        if clearQueueOnExit {
+            jobs.removeAll()
+        }
         saveQueue()
     }
 
@@ -200,14 +266,19 @@ final class EncodeQueueManager: ObservableObject {
             requestNotificationAuthorizationIfNeeded()
         }
 
-        guard let hbPath = BinaryLocator.findHandBrakeCLI() else {
-            jobs[nextIdx].status = .failed
-            jobs[nextIdx].errorMessage = "HandBrakeCLI not found."
-            saveQueue()
-            isProcessing = false
-            endSleepPrevention()
-            updateDockBadge()
-            return
+        let isRemux = jobs[nextIdx].isRemuxJob
+        var hbPath: String? = nil
+        if !isRemux {
+            guard let foundHB = BinaryLocator.findHandBrakeCLI() else {
+                jobs[nextIdx].status = .failed
+                jobs[nextIdx].errorMessage = "HandBrakeCLI not found."
+                saveQueue()
+                isProcessing = false
+                endSleepPrevention()
+                updateDockBadge()
+                return
+            }
+            hbPath = foundHB
         }
 
         isProcessing = true
@@ -244,6 +315,20 @@ final class EncodeQueueManager: ObservableObject {
             startNextIfNeeded()
             return
         }
+
+        // Handle combined multi-clip jobs (both Encode and Remux modes) via per-clip extraction + lossless ffmpeg concat.
+        if let clips = job.combinedClips, clips.count >= 2 {
+            runCombinedClipsJob(job: job, clips: clips, hbPath: hbPath)
+            return
+        }
+
+        // Handle lossless remux-only jobs via native libdvdread streaming -> ffmpeg -c copy.
+        if job.isRemuxJob {
+            runRemuxJob(job: job)
+            return
+        }
+
+        guard let hbPath else { return }
 
         // Handle merged multi-title jobs via 2-stage encode + lossless ffmpeg concat/chapter mux.
         if let mergeConfig = job.mergeConfig {
@@ -344,8 +429,13 @@ final class EncodeQueueManager: ObservableObject {
             args.append(contentsOf: ["--crop", "0:0:0:0"])
         }
 
-        // Chapter range (1-based)
-        if let sCh = job.startChapter, let eCh = job.endChapter, sCh <= eCh {
+        // Custom time-based clip range (frame-accurate in HandBrake) or chapter range (1-based)
+        if job.hasCustomClipRange {
+            let startSec = max(0, Int((job.clipStartSeconds ?? 0).rounded(.down)))
+            let endSec = job.clipEndSeconds ?? job.titleDurationSeconds
+            let durSec = max(1, Int((endSec - Double(startSec)).rounded(.up)))
+            args.append(contentsOf: ["--start-at", "seconds:\(startSec)", "--stop-at", "seconds:\(durSec)"])
+        } else if let sCh = job.startChapter, let eCh = job.endChapter, sCh <= eCh {
             args.append(contentsOf: ["-c", "\(sCh)-\(eCh)"])
         } else if let sCh = job.startChapter {
             args.append(contentsOf: ["-c", "\(sCh)-999"])
@@ -1007,6 +1097,714 @@ final class EncodeQueueManager: ObservableObject {
         }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    // MARK: - Combined Multi-Clip Execution (Encode & Remux)
+
+    private func runCombinedClipsJob(job: QueueJob, clips: [ClipRange], hbPath: String?) {
+        guard let ffmpegPath = BinaryLocator.findFFmpeg() else {
+            finishMergedJob(
+                jobID: job.id,
+                success: false,
+                cancelled: false,
+                errorMessage: "ffmpeg is required to combine clips into one file. Install it via Homebrew (brew install ffmpeg)."
+            )
+            return
+        }
+
+        let isRemux = job.isRemuxJob
+        if !isRemux && hbPath == nil {
+            finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: "HandBrakeCLI not found.")
+            return
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VOBSmith-Clips-\(job.id.uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: error.localizedDescription)
+            return
+        }
+
+        let logBuffer = ThreadSafeLogBuffer()
+        let ext = job.settings.effectiveContainer.fileExtension
+        let totalCount = clips.count
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                try? FileManager.default.removeItem(at: tempDir)
+            }
+
+            var segmentURLs: [URL] = []
+            var segmentDurationsMs: [Int64] = []
+
+            for (clipIdx, clip) in clips.enumerated() {
+                if self.isJobCancelled(job.id) {
+                    self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                    return
+                }
+
+                let segURL = tempDir.appendingPathComponent(String(format: "clip_%03d.%@", clipIdx, ext))
+                let verb = isRemux ? "Remuxing" : "Encoding"
+                self.updateJob(job.id) { j in
+                    j.statusDetail = "\(verb) clip \(clipIdx + 1) of \(totalCount) (\(DVDChapter.formatTime(clip.startSeconds))–\(DVDChapter.formatTime(clip.endSeconds)))…"
+                }
+
+                if isRemux {
+                    let ok = await self.runRemuxClipToFileAsync(
+                        ffmpegPath: ffmpegPath,
+                        job: job,
+                        clip: clip,
+                        outputPath: segURL.path,
+                        clipIndex: clipIdx,
+                        clipCount: totalCount,
+                        logBuffer: logBuffer
+                    )
+                    if self.isJobCancelled(job.id) {
+                        self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                        return
+                    }
+                    guard ok else {
+                        self.finishMergedJob(
+                            jobID: job.id,
+                            success: false,
+                            cancelled: false,
+                            errorMessage: "ffmpeg remux failed on clip \(clipIdx + 1) of \(totalCount)."
+                        )
+                        return
+                    }
+                } else if let hbPath {
+                    let segJob = QueueJob(
+                        id: UUID(),
+                        dvdName: job.dvdName,
+                        dvdDevicePath: job.dvdDevicePath,
+                        titleIndex: job.titleIndex,
+                        titleDurationSeconds: clip.durationSeconds,
+                        outputFilePath: segURL.path,
+                        settings: job.settings,
+                        effectiveDeinterlace: job.effectiveDeinterlace,
+                        audioTrackNumber: job.audioTrackNumber,
+                        allAudioTrackNumbers: job.allAudioTrackNumbers,
+                        subtitleTracks: job.subtitleTracks,
+                        clipStartSeconds: clip.startSeconds,
+                        clipEndSeconds: clip.endSeconds,
+                        allowOverwrite: true
+                    )
+                    let args = Self.buildHandBrakeArguments(for: segJob)
+                    let (exitCode, reason) = await self.runSubprocessAsync(
+                        executablePath: hbPath,
+                        arguments: args,
+                        jobID: job.id,
+                        segmentIndex: clipIdx,
+                        segmentCount: totalCount,
+                        logBuffer: logBuffer
+                    )
+                    if self.isJobCancelled(job.id) {
+                        self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                        return
+                    }
+                    guard exitCode == 0 && reason == .exit else {
+                        let lastLine = self.jobs.first(where: { $0.id == job.id })?.logTail
+                            .split(separator: "\n").last.map(String.init)
+                            ?? "HandBrakeCLI failed on clip \(clipIdx + 1) (exit \(exitCode))"
+                        self.finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: lastLine)
+                        return
+                    }
+                }
+
+                let durMs = await Self.probeDurationMs(fileURL: segURL, fallbackSeconds: clip.durationSeconds)
+                segmentURLs.append(segURL)
+                segmentDurationsMs.append(durMs)
+            }
+
+            // Stage 2: Lossless concat + chapter markers via ffmpeg
+            self.updateJob(job.id) { j in
+                j.statusDetail = "Combining \(totalCount) clips & chapter markers…"
+                j.progress = 0.98
+            }
+
+            let concatListURL = tempDir.appendingPathComponent("concat.txt")
+            let concatText = segmentURLs.map { url -> String in
+                let escaped = url.path.replacingOccurrences(of: "'", with: "'\\''")
+                return "file '\(escaped)'"
+            }.joined(separator: "\n") + "\n"
+
+            var metaLines: [String] = [";FFMETADATA1"]
+            var cursorMs: Int64 = 0
+            for (idx, clip) in clips.enumerated() {
+                let durMs = max(Int64(1), segmentDurationsMs[idx])
+                let trimmed = clip.customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = trimmed.isEmpty ? "Clip \(idx + 1)" : trimmed
+                metaLines.append("[CHAPTER]")
+                metaLines.append("TIMEBASE=1/1000")
+                metaLines.append("START=\(cursorMs)")
+                metaLines.append("END=\(cursorMs + durMs)")
+                metaLines.append("title=\(title)")
+                cursorMs += durMs
+            }
+            let ffmetaURL = tempDir.appendingPathComponent("chapters.ffmeta")
+
+            do {
+                try concatText.write(to: concatListURL, atomically: true, encoding: .utf8)
+                try (metaLines.joined(separator: "\n") + "\n").write(to: ffmetaURL, atomically: true, encoding: .utf8)
+            } catch {
+                self.finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: error.localizedDescription)
+                return
+            }
+
+            let muxArgs = [
+                "-y",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", concatListURL.path,
+                "-i", ffmetaURL.path,
+                "-map", "0",
+                "-map_metadata", "1",
+                "-map_chapters", "1",
+                "-c", "copy",
+                job.outputFilePath
+            ]
+
+            let (muxExit, muxReason) = await self.runSubprocessAsync(
+                executablePath: ffmpegPath,
+                arguments: muxArgs,
+                jobID: job.id,
+                segmentIndex: totalCount - 1,
+                segmentCount: totalCount,
+                logBuffer: logBuffer,
+                parseHandBrakeProgress: false
+            )
+
+            if self.isJobCancelled(job.id) {
+                try? FileManager.default.removeItem(atPath: job.outputFilePath)
+                self.finishMergedJob(jobID: job.id, success: false, cancelled: true, errorMessage: nil)
+                return
+            }
+
+            if muxExit == 0 && muxReason == .exit {
+                self.finishMergedJob(jobID: job.id, success: true, cancelled: false, errorMessage: nil)
+            } else {
+                let lastLine = self.jobs.first(where: { $0.id == job.id })?.logTail
+                    .split(separator: "\n").last.map(String.init)
+                    ?? "ffmpeg concat failed (exit \(muxExit))"
+                self.finishMergedJob(jobID: job.id, success: false, cancelled: false, errorMessage: lastLine)
+            }
+        }
+    }
+
+    private func runRemuxClipToFileAsync(
+        ffmpegPath: String,
+        job: QueueJob,
+        clip: ClipRange,
+        outputPath: String,
+        clipIndex: Int,
+        clipCount: Int,
+        logBuffer: ThreadSafeLogBuffer
+    ) async -> Bool {
+        let clipStart = max(0, clip.startSeconds)
+        let clipEnd = max(clipStart + 1, clip.endSeconds)
+        var startCh: Int32 = 0
+        var endCh: Int32 = 0
+        var coarseBaseStart: Double = 0
+
+        if !job.chapters.isEmpty {
+            let leadStart = max(0, clipStart - 2.0)
+            let trailEnd = clipEnd + 2.0
+            var sIdx = 0
+            for (idx, ch) in job.chapters.enumerated() {
+                if ch.startTimeSeconds <= leadStart {
+                    sIdx = idx
+                } else {
+                    break
+                }
+            }
+            var eIdx = job.chapters.count - 1
+            for (idx, ch) in job.chapters.enumerated() where idx >= sIdx {
+                if ch.startTimeSeconds + ch.durationSeconds >= trailEnd {
+                    eIdx = idx
+                    break
+                }
+            }
+            startCh = Int32(sIdx + 1)
+            endCh = Int32(eIdx + 1)
+            coarseBaseStart = job.chapters[sIdx].startTimeSeconds
+        }
+
+        var remuxInfo = vobsmith_remux_info_t()
+        let infoStatus = job.dvdDevicePath.withCString { cPath in
+            vobsmith_get_remux_info(cPath, Int32(job.titleIndex), startCh, endCh, &remuxInfo)
+        }
+        guard infoStatus == 0 else { return false }
+
+        let relStart = max(0, clipStart - coarseBaseStart)
+        let clipDur = max(1, clipEnd - clipStart)
+
+        var args: [String] = [
+            "-hide_banner",
+            "-y",
+            "-fflags", "+genpts",
+            "-analyzeduration", "100M",
+            "-probesize", "100M",
+            "-f", "mpeg",
+            "-i", "pipe:0",
+            "-ss", String(format: "%.3f", relStart),
+            "-t", String(format: "%.3f", clipDur),
+            "-avoid_negative_ts", "make_zero",
+            "-map", "0:v",
+            "-map", "0:a?"
+        ]
+        if job.settings.remuxIncludeSubtitles {
+            args += ["-map", "0:s?"]
+        }
+        args += ["-c", "copy"]
+
+        let audioLangs = Self.extractLangCodes(fromAudio: remuxInfo)
+        for (i, iso3) in audioLangs.enumerated() where !iso3.isEmpty {
+            args += ["-metadata:s:a:\(i)", "language=\(iso3)"]
+        }
+        if job.settings.remuxIncludeSubtitles {
+            let subLangs = Self.extractLangCodes(fromSubtitles: remuxInfo)
+            for (i, iso3) in subLangs.enumerated() where !iso3.isEmpty {
+                args += ["-metadata:s:s:\(i)", "language=\(iso3)"]
+            }
+        }
+        args += ["-f", "matroska", outputPath]
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpegPath)
+        process.arguments = args
+
+        let stdinPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardInput = stdinPipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrPipe
+
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            if let text = String(data: data, encoding: .utf8) {
+                let tail = logBuffer.append(text)
+                Task { @MainActor [weak self] in
+                    self?.updateJob(job.id) { j in j.logTail = tail }
+                }
+            }
+        }
+
+        let streamCtx = RemuxStreamContext(writeFD: stdinPipe.fileHandleForWriting.fileDescriptor) { [weak self] frac in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let overall = (Double(clipIndex) + frac) / Double(max(1, clipCount)) * 0.95
+                self.updateJob(job.id) { j in j.progress = overall }
+            }
+        }
+
+        self.activeProcess = process
+        self.activeRemuxContext = streamCtx
+
+        do {
+            try process.run()
+        } catch {
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            self.activeProcess = nil
+            self.activeRemuxContext = nil
+            return false
+        }
+
+        let dvdPath = job.dvdDevicePath
+        let titleIndex = Int32(job.titleIndex)
+
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let unmanaged = Unmanaged.passUnretained(streamCtx).toOpaque()
+                let streamResult = dvdPath.withCString { cPath in
+                    vobsmith_stream_title_chapters(
+                        cPath,
+                        titleIndex,
+                        startCh,
+                        endCh,
+                        { userData, data, len, sectorsDone, totalSectors -> Int32 in
+                            guard let userData, let data else { return 1 }
+                            let ctx = Unmanaged<RemuxStreamContext>.fromOpaque(userData).takeUnretainedValue()
+                            if ctx.isCancelled { return 1 }
+                            if !ctx.writeAll(data: data, len: len) { return 1 }
+                            ctx.reportProgress(sectorsDone: sectorsDone, totalSectors: totalSectors)
+                            return 0
+                        },
+                        unmanaged
+                    )
+                }
+
+                try? stdinPipe.fileHandleForWriting.close()
+                process.waitUntilExit()
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                let exitCode = process.terminationStatus
+
+                Task { @MainActor [weak self] in
+                    self?.activeProcess = nil
+                    self?.activeRemuxContext = nil
+                    let ok = !streamCtx.isCancelled && (streamResult == 0 || streamResult == 1) && exitCode == 0
+                    continuation.resume(returning: ok)
+                }
+            }
+        }
+    }
+
+    // MARK: - Lossless Remux Execution
+
+    private func runRemuxJob(job: QueueJob) {
+        guard let ffmpegPath = BinaryLocator.findFFmpeg() else {
+            if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                jobs[idx].status = .failed
+                jobs[idx].statusDetail = nil
+                jobs[idx].errorMessage = "ffmpeg is required for lossless remuxing. Install it via Homebrew (brew install ffmpeg)."
+                jobs[idx].completedAt = Date()
+            }
+            batchFailedCount += 1
+            activeJobID = nil
+            saveQueue()
+            updateDockBadge()
+            startNextIfNeeded()
+            return
+        }
+
+        if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+            jobs[idx].statusDetail = "Preparing lossless remux…"
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VOBSmith-Remux-\(job.id.uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        var startCh = Int32(job.startChapter ?? 0)
+        var endCh = Int32(job.endChapter ?? 0)
+        var remuxTrimStart: Double? = nil
+        var remuxTrimDuration: Double? = nil
+
+        if job.hasCustomClipRange {
+            let clipStart = max(0, job.clipStartSeconds ?? 0)
+            let clipEnd = max(clipStart + 1, job.clipEndSeconds ?? job.titleDurationSeconds)
+            var coarseBaseStart: Double = 0
+
+            if !job.chapters.isEmpty {
+                // Choose the tightest chapter span covering [clipStart - 2s, clipEnd + 2s]
+                // so libdvdread skips unnecessary earlier/later chapters while preserving a lead-in GOP.
+                let leadStart = max(0, clipStart - 2.0)
+                let trailEnd = clipEnd + 2.0
+                var sIdx = 0
+                for (idx, ch) in job.chapters.enumerated() {
+                    if ch.startTimeSeconds <= leadStart {
+                        sIdx = idx
+                    } else {
+                        break
+                    }
+                }
+                var eIdx = job.chapters.count - 1
+                for (idx, ch) in job.chapters.enumerated() where idx >= sIdx {
+                    if ch.startTimeSeconds + ch.durationSeconds >= trailEnd {
+                        eIdx = idx
+                        break
+                    }
+                }
+                startCh = Int32(sIdx + 1)
+                endCh = Int32(eIdx + 1)
+                coarseBaseStart = job.chapters[sIdx].startTimeSeconds
+            } else {
+                startCh = 0
+                endCh = 0
+            }
+
+            remuxTrimStart = max(0, clipStart - coarseBaseStart)
+            remuxTrimDuration = max(1, clipEnd - clipStart)
+        }
+
+        var remuxInfo = vobsmith_remux_info_t()
+        let infoStatus = job.dvdDevicePath.withCString { cPath in
+            vobsmith_get_remux_info(cPath, Int32(job.titleIndex), startCh, endCh, &remuxInfo)
+        }
+        guard infoStatus == 0 else {
+            try? FileManager.default.removeItem(at: tempDir)
+            if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                jobs[idx].status = .failed
+                jobs[idx].statusDetail = nil
+                jobs[idx].errorMessage = "Could not open DVD title \(job.titleIndex) for remuxing."
+                jobs[idx].completedAt = Date()
+            }
+            batchFailedCount += 1
+            activeJobID = nil
+            saveQueue()
+            updateDockBadge()
+            startNextIfNeeded()
+            return
+        }
+
+        // Write optional chapter metadata (omitted for custom time clips).
+        var ffmetaPath: String? = nil
+        if job.settings.preserveChapters && !job.hasCustomClipRange {
+            let metaText = Self.buildRemuxChaptersMetadata(
+                chapters: job.chapters,
+                startChapter: job.startChapter,
+                endChapter: job.endChapter
+            )
+            if let metaText {
+                let metaURL = tempDir.appendingPathComponent("chapters.ffmeta")
+                if (try? metaText.write(to: metaURL, atomically: true, encoding: .utf8)) != nil {
+                    ffmetaPath = metaURL.path
+                }
+            }
+        }
+
+        var args: [String] = [
+            "-hide_banner",
+            "-y",
+            "-fflags", "+genpts",
+            "-analyzeduration", "100M",
+            "-probesize", "100M",
+            "-f", "mpeg",
+            "-i", "pipe:0"
+        ]
+
+        if let ffmetaPath {
+            args += ["-i", ffmetaPath, "-map_metadata", "1"]
+        }
+
+        if let trimStart = remuxTrimStart, let trimDur = remuxTrimDuration {
+            args += [
+                "-ss", String(format: "%.3f", trimStart),
+                "-t", String(format: "%.3f", trimDur),
+                "-avoid_negative_ts", "make_zero"
+            ]
+        }
+
+        args += ["-map", "0:v", "-map", "0:a?"]
+        if job.settings.remuxIncludeSubtitles {
+            args += ["-map", "0:s?"]
+        }
+
+        args += ["-c", "copy"]
+
+        // Attach audio language tags from IFO.
+        let audioLangs = Self.extractLangCodes(fromAudio: remuxInfo)
+        for (i, iso3) in audioLangs.enumerated() where !iso3.isEmpty {
+            args += ["-metadata:s:a:\(i)", "language=\(iso3)"]
+        }
+
+        // Attach subtitle language tags from IFO when keeping subtitles.
+        if job.settings.remuxIncludeSubtitles {
+            let subLangs = Self.extractLangCodes(fromSubtitles: remuxInfo)
+            for (i, iso3) in subLangs.enumerated() where !iso3.isEmpty {
+                args += ["-metadata:s:s:\(i)", "language=\(iso3)"]
+            }
+        }
+
+        args += ["-f", "matroska", job.outputFilePath]
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpegPath)
+        process.arguments = args
+
+        let stdinPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardInput = stdinPipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrPipe
+
+        let logBuffer = ThreadSafeLogBuffer()
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            if let text = String(data: data, encoding: .utf8) {
+                let tail = logBuffer.append(text)
+                Task { @MainActor [weak self] in
+                    guard let self, let idx = self.jobs.firstIndex(where: { $0.id == job.id }) else { return }
+                    self.jobs[idx].logTail = tail
+                }
+            }
+        }
+
+        let streamCtx = RemuxStreamContext(writeFD: stdinPipe.fileHandleForWriting.fileDescriptor) { [weak self] frac in
+            Task { @MainActor [weak self] in
+                guard let self, let idx = self.jobs.firstIndex(where: { $0.id == job.id }) else { return }
+                self.jobs[idx].progress = frac
+                self.jobs[idx].statusDetail = "Remuxing streams (\(Int((frac * 100).rounded()))%)…"
+            }
+        }
+
+        self.activeProcess = process
+        self.activeRemuxContext = streamCtx
+
+        do {
+            try process.run()
+        } catch {
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            try? FileManager.default.removeItem(at: tempDir)
+            self.activeProcess = nil
+            self.activeRemuxContext = nil
+            self.activeJobID = nil
+            if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                jobs[idx].status = .failed
+                jobs[idx].statusDetail = nil
+                jobs[idx].errorMessage = "Failed to launch ffmpeg: \(error.localizedDescription)"
+                jobs[idx].completedAt = Date()
+            }
+            batchFailedCount += 1
+            saveQueue()
+            updateDockBadge()
+            startNextIfNeeded()
+            return
+        }
+
+        let dvdPath = job.dvdDevicePath
+        let titleIndex = Int32(job.titleIndex)
+        let outputPath = job.outputFilePath
+        let jobID = job.id
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let unmanaged = Unmanaged.passUnretained(streamCtx).toOpaque()
+            let streamResult = dvdPath.withCString { cPath in
+                vobsmith_stream_title_chapters(
+                    cPath,
+                    titleIndex,
+                    startCh,
+                    endCh,
+                    { userData, data, len, sectorsDone, totalSectors -> Int32 in
+                        guard let userData, let data else { return 1 }
+                        let ctx = Unmanaged<RemuxStreamContext>.fromOpaque(userData).takeUnretainedValue()
+                        if ctx.isCancelled { return 1 }
+                        if !ctx.writeAll(data: data, len: len) { return 1 }
+                        ctx.reportProgress(sectorsDone: sectorsDone, totalSectors: totalSectors)
+                        return 0
+                    },
+                    unmanaged
+                )
+            }
+
+            try? stdinPipe.fileHandleForWriting.close()
+            process.waitUntilExit()
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            let exitCode = process.terminationStatus
+            try? FileManager.default.removeItem(at: tempDir)
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.activeProcess = nil
+                self.activeRemuxContext = nil
+                self.activeJobID = nil
+
+                if let idx = self.jobs.firstIndex(where: { $0.id == jobID }) {
+                    self.jobs[idx].statusDetail = nil
+                    let remuxSucceeded = (streamResult == 0 || (job.hasCustomClipRange && streamResult == 1)) && exitCode == 0
+                    if self.jobs[idx].status == .cancelled || streamCtx.isCancelled {
+                        self.jobs[idx].status = .cancelled
+                        try? FileManager.default.removeItem(atPath: outputPath)
+                    } else if remuxSucceeded {
+                        self.jobs[idx].status = .completed
+                        self.jobs[idx].progress = 1.0
+                        self.batchCompletedCount += 1
+                    } else {
+                        self.jobs[idx].status = .failed
+                        if streamResult < 0 {
+                            self.jobs[idx].errorMessage = "Error reading DVD sectors from title \(titleIndex)."
+                        } else {
+                            self.jobs[idx].errorMessage = "ffmpeg remux failed (exit code \(exitCode))."
+                        }
+                        self.batchFailedCount += 1
+                        try? FileManager.default.removeItem(atPath: outputPath)
+                    }
+                    self.jobs[idx].completedAt = Date()
+                    self.jobs[idx].currentFPS = 0
+                    self.jobs[idx].etaSeconds = 0
+                }
+
+                self.saveQueue()
+                self.updateDockBadge()
+                self.startNextIfNeeded()
+            }
+        }
+    }
+
+    nonisolated private static func buildRemuxChaptersMetadata(
+        chapters: [DVDChapter],
+        startChapter: Int?,
+        endChapter: Int?
+    ) -> String? {
+        guard chapters.count > 1 else { return nil }
+        let s = max(1, min(startChapter ?? 1, chapters.count))
+        let e = max(s, min(endChapter ?? chapters.count, chapters.count))
+        guard e > s else { return nil } // Single chapter doesn't need chapter markers
+
+        let slice = Array(chapters[(s - 1)...(e - 1)])
+        let baseStart = slice.first?.startTimeSeconds ?? 0
+
+        var lines: [String] = [";FFMETADATA1"]
+        for (offset, ch) in slice.enumerated() {
+            let relStartMs = max(0, Int(((ch.startTimeSeconds - baseStart) * 1000.0).rounded()))
+            let relEndMs = max(relStartMs + 1, Int(((ch.startTimeSeconds + ch.durationSeconds - baseStart) * 1000.0).rounded()))
+            let title = ch.name.isEmpty ? "Chapter \(offset + 1)" : ch.name
+            lines.append("[CHAPTER]")
+            lines.append("TIMEBASE=1/1000")
+            lines.append("START=\(relStartMs)")
+            lines.append("END=\(relEndMs)")
+            lines.append("title=\(title)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    nonisolated private static func iso639_1To2(_ code: String) -> String {
+        switch code.lowercased() {
+        case "en": return "eng"
+        case "fr": return "fra"
+        case "de": return "deu"
+        case "es": return "spa"
+        case "pt": return "por"
+        case "it": return "ita"
+        case "ja": return "jpn"
+        case "zh": return "zho"
+        case "ko": return "kor"
+        case "ru": return "rus"
+        case "nl": return "nld"
+        case "sv": return "swe"
+        case "da": return "dan"
+        case "no": return "nor"
+        case "fi": return "fin"
+        case "pl": return "pol"
+        case "cs": return "ces"
+        case "hu": return "hun"
+        case "tr": return "tur"
+        case "el": return "ell"
+        case "he": return "heb"
+        case "ar": return "ara"
+        case "th": return "tha"
+        default: return ""
+        }
+    }
+
+    nonisolated private static func extractLangCodes(fromAudio info: vobsmith_remux_info_t) -> [String] {
+        let count = Int(min(max(0, info.audio_count), 8))
+        return withUnsafeBytes(of: info.audio_langs) { raw in
+            (0..<count).map { i in
+                let b0 = raw[i * 4]
+                let b1 = raw[i * 4 + 1]
+                guard b0 != 0, b1 != 0 else { return "" }
+                let str = String(bytes: [b0, b1], encoding: .ascii) ?? ""
+                return iso639_1To2(str)
+            }
+        }
+    }
+
+    nonisolated private static func extractLangCodes(fromSubtitles info: vobsmith_remux_info_t) -> [String] {
+        let count = Int(min(max(0, info.subtitle_count), 32))
+        return withUnsafeBytes(of: info.subtitle_langs) { raw in
+            (0..<count).map { i in
+                let b0 = raw[i * 4]
+                let b1 = raw[i * 4 + 1]
+                guard b0 != 0, b1 != 0 else { return "" }
+                let str = String(bytes: [b0, b1], encoding: .ascii) ?? ""
+                return iso639_1To2(str)
+            }
+        }
     }
 
     // MARK: - Sleep Prevention

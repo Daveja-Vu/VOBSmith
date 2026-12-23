@@ -100,6 +100,29 @@ struct DVDSubtitleTrack: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+struct ClipRange: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    var startSeconds: Double
+    var endSeconds: Double
+    var customName: String
+
+    init(
+        id: UUID = UUID(),
+        startSeconds: Double,
+        endSeconds: Double,
+        customName: String = ""
+    ) {
+        self.id = id
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.customName = customName
+    }
+
+    var durationSeconds: Double {
+        max(1, endSeconds - startSeconds)
+    }
+}
+
 struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
     let id: UUID
     /// 1-based DVD title index (matches HandBrakeCLI `-t` and mpv `dvd://<index-1>` or `dvd://<index>`).
@@ -135,6 +158,15 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
     /// Optional 1-based chapter range (when `nil`, encodes from Chapter 1 to last chapter).
     var startChapter: Int?
     var endChapter: Int?
+    /// When true (and title has >1 chapters), queues one output file per chapter in the selected range.
+    var splitByChapter: Bool
+    /// Optional custom In/Out clip timestamps in seconds (active draft range).
+    var clipStartSeconds: Double?
+    var clipEndSeconds: Double?
+    /// Saved multi-clip ranges marked on this title.
+    var savedClips: [ClipRange]
+    /// When true and 2+ clips are marked on this title, combines all clips into a single file with chapters.
+    var combineClipsIntoSingleFile: Bool
 
     init(
         id: UUID = UUID(),
@@ -160,7 +192,12 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         deinterlaceOverride: DeinterlaceMode? = nil,
         selectedAudioTrackNumber: Int? = nil,
         startChapter: Int? = nil,
-        endChapter: Int? = nil
+        endChapter: Int? = nil,
+        splitByChapter: Bool = false,
+        clipStartSeconds: Double? = nil,
+        clipEndSeconds: Double? = nil,
+        savedClips: [ClipRange] = [],
+        combineClipsIntoSingleFile: Bool = false
     ) {
         self.id = id
         self.index = index
@@ -186,6 +223,41 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         self.selectedAudioTrackNumber = selectedAudioTrackNumber
         self.startChapter = startChapter
         self.endChapter = endChapter
+        self.splitByChapter = splitByChapter
+        self.clipStartSeconds = clipStartSeconds
+        self.clipEndSeconds = clipEndSeconds
+        self.savedClips = savedClips
+        self.combineClipsIntoSingleFile = combineClipsIntoSingleFile
+    }
+
+    var hasCustomClipRange: Bool {
+        clipStartSeconds != nil || clipEndSeconds != nil
+    }
+
+    var hasAnyClips: Bool {
+        !savedClips.isEmpty || hasCustomClipRange
+    }
+
+    var allClipsForQueue: [ClipRange] {
+        var result = savedClips
+        if hasCustomClipRange {
+            result.append(ClipRange(startSeconds: effectiveClipStart, endSeconds: effectiveClipEnd))
+        }
+        return result
+    }
+
+    var effectiveClipStart: Double {
+        max(0, min(clipStartSeconds ?? 0, durationSeconds))
+    }
+
+    var effectiveClipEnd: Double {
+        let start = effectiveClipStart
+        let rawEnd = clipEndSeconds ?? durationSeconds
+        return max(start, min(rawEnd, durationSeconds))
+    }
+
+    var effectiveClipDuration: Double {
+        max(1, effectiveClipEnd - effectiveClipStart)
     }
 
     var effectiveAudioTrackNumber: Int? {

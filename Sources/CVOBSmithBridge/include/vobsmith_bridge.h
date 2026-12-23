@@ -79,6 +79,48 @@ int vobsmith_extract_vobsub_cues(
     void *user_data
 );
 
+typedef struct {
+    uint64_t total_sectors;
+    int audio_count;
+    char audio_langs[8][4];
+    int subtitle_count;
+    char subtitle_langs[32][4];
+    uint32_t palette[16]; /* 0x00RRGGBB converted from PGC YCbCr palette */
+    int has_palette;
+} vobsmith_remux_info_t;
+
+/// Callback receiving chunks of raw decrypted MPEG-2 PS (VOB) bytes for lossless remuxing.
+/// Return 0 to continue, non-zero to abort.
+typedef int (*vobsmith_remux_write_cb_t)(
+    void *user_data,
+    const uint8_t *data,
+    size_t len,
+    uint64_t sectors_done,
+    uint64_t total_sectors
+);
+
+/// Inspects remux metadata (total sectors for [start_chapter..end_chapter], IFO language codes,
+/// and RGB VobSub palette) for a 1-based DVD title. Pass 0 for start/end_chapter to select full title.
+/// Returns 0 on success, -1 on error.
+int vobsmith_get_remux_info(
+    const char *dvd_path,
+    int title_num,
+    int start_chapter,
+    int end_chapter,
+    vobsmith_remux_info_t *out_info
+);
+
+/// Streams decrypted MPEG-2 PS blocks for [start_chapter..end_chapter] (1-based inclusive;
+/// 0 means full title) to `write_cb`. Returns 0 on success, 1 if aborted by callback, -1 on error.
+int vobsmith_stream_title_chapters(
+    const char *dvd_path,
+    int title_num,
+    int start_chapter,
+    int end_chapter,
+    vobsmith_remux_write_cb_t write_cb,
+    void *user_data
+);
+
 #ifdef __cplusplus
 }
 #endif

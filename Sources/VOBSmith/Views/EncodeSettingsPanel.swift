@@ -109,8 +109,12 @@ struct EncodeSettingsPanel: View {
                 selectedTitleSection(title: titleBinding)
             }
 
-            videoSection
-            formatAndTracksSection
+            if dvd.settings.processingMode == .remux {
+                remuxSection
+            } else {
+                videoSection
+                formatAndTracksSection
+            }
             outputSection
         }
         .formStyle(.grouped)
@@ -120,6 +124,7 @@ struct EncodeSettingsPanel: View {
     @ViewBuilder
     private func selectedTitleSection(title: Binding<DVDTitle>) -> some View {
         let t = title.wrappedValue
+        let isRemux = dvd.settings.processingMode == .remux
         Section {
             DebouncedTextField(
                 commitKey: "outputName",
@@ -129,45 +134,133 @@ struct EncodeSettingsPanel: View {
                 committedText: title.customOutputName
             )
 
-            Picker("Deinterlace", selection: Binding<DeinterlaceMode?>(
-                get: { title.wrappedValue.deinterlaceOverride },
-                set: { newMode in
-                    title.wrappedValue.deinterlaceOverride = newMode
-                    let effective = newMode ?? dvd.settings.deinterlaceMode
-                    appState.player.setDeinterlacePreview(effective != .off)
-                }
-            )) {
-                Text("DVD Default (\(dvd.settings.deinterlaceMode.shortLabel))")
-                    .tag(Optional<DeinterlaceMode>.none)
-                Divider()
-                ForEach(DeinterlaceMode.allCases) { mode in
-                    Text(mode.displayName).tag(Optional(mode))
-                }
-            }
-
-            if t.audioTracks.isEmpty {
-                LabeledContent("Audio Track", value: "None")
-            } else if t.audioTracks.count == 1, let only = t.audioTracks.first {
-                LabeledContent("Audio Track") {
-                    Text(only.displayLabel)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            } else {
-                Picker("Audio Track", selection: Binding<Int>(
-                    get: { t.effectiveAudioTrackNumber ?? t.audioTracks.first?.trackNumber ?? 1 },
-                    set: { newTrack in
-                        title.wrappedValue.selectedAudioTrackNumber = newTrack
-                        appState.player.setAudioTrack(newTrack)
+            if !isRemux {
+                Picker("Deinterlace", selection: Binding<DeinterlaceMode?>(
+                    get: { title.wrappedValue.deinterlaceOverride },
+                    set: { newMode in
+                        title.wrappedValue.deinterlaceOverride = newMode
+                        let effective = newMode ?? dvd.settings.deinterlaceMode
+                        appState.player.setDeinterlacePreview(effective != .off)
                     }
                 )) {
-                    ForEach(t.audioTracks) { track in
-                        Text(track.displayLabel).tag(track.trackNumber)
+                    Text("DVD Default (\(dvd.settings.deinterlaceMode.shortLabel))")
+                        .tag(Optional<DeinterlaceMode>.none)
+                    Divider()
+                    ForEach(DeinterlaceMode.allCases) { mode in
+                        Text(mode.displayName).tag(Optional(mode))
+                    }
+                }
+
+                if t.audioTracks.isEmpty {
+                    LabeledContent("Audio Track", value: "None")
+                } else if t.audioTracks.count == 1, let only = t.audioTracks.first {
+                    LabeledContent("Audio Track") {
+                        Text(only.displayLabel)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Picker("Audio Track", selection: Binding<Int>(
+                        get: { t.effectiveAudioTrackNumber ?? t.audioTracks.first?.trackNumber ?? 1 },
+                        set: { newTrack in
+                            title.wrappedValue.selectedAudioTrackNumber = newTrack
+                            appState.player.setAudioTrack(newTrack)
+                        }
+                    )) {
+                        ForEach(t.audioTracks) { track in
+                            Text(track.displayLabel).tag(track.trackNumber)
+                        }
                     }
                 }
             }
 
-            if t.chapters.count > 1 {
+            if t.hasAnyClips {
+                if t.hasCustomClipRange {
+                    LabeledContent("Active Clip") {
+                        HStack(spacing: 8) {
+                            Text("\(DVDChapter.formatTime(t.effectiveClipStart)) – \(DVDChapter.formatTime(t.effectiveClipEnd)) (\(DVDChapter.formatTime(t.effectiveClipDuration)))")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.orange)
+                            Button("Add Clip") {
+                                let start = t.effectiveClipStart
+                                let end = t.effectiveClipEnd
+                                guard end > start + 0.25 else { return }
+                                title.wrappedValue.savedClips.append(ClipRange(startSeconds: start, endSeconds: end))
+                                title.wrappedValue.clipStartSeconds = nil
+                                title.wrappedValue.clipEndSeconds = nil
+                            }
+                            .controlSize(.small)
+                            Button("Clear") {
+                                title.wrappedValue.clipStartSeconds = nil
+                                title.wrappedValue.clipEndSeconds = nil
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                if !t.savedClips.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Saved Clips (\(t.savedClips.count))")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Clear All Clips") {
+                                title.wrappedValue.savedClips.removeAll()
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+
+                        ForEach(Array(t.savedClips.enumerated()), id: \.element.id) { idx, clip in
+                            HStack(spacing: 8) {
+                                Button {
+                                    appState.player.seek(to: clip.startSeconds)
+                                } label: {
+                                    Text("\(DVDChapter.formatTime(clip.startSeconds))–\(DVDChapter.formatTime(clip.endSeconds))")
+                                        .font(.caption.monospacedDigit().weight(.medium))
+                                        .foregroundStyle(.cyan)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Jump preview to clip start")
+
+                                DebouncedTextField(
+                                    commitKey: "clipName-\(clip.id.uuidString)",
+                                    label: "Clip Name",
+                                    itemID: clip.id,
+                                    prompt: String(format: "%@ - Clip %02d", t.effectiveOutputBaseName(dvdName: dvd.displayName), idx + 1),
+                                    committedText: Binding<String>(
+                                        get: {
+                                            title.wrappedValue.savedClips.first(where: { $0.id == clip.id })?.customName ?? ""
+                                        },
+                                        set: { newVal in
+                                            if let cIdx = title.wrappedValue.savedClips.firstIndex(where: { $0.id == clip.id }) {
+                                                title.wrappedValue.savedClips[cIdx].customName = newVal
+                                            }
+                                        }
+                                    )
+                                )
+                                .labelsHidden()
+
+                                Button(role: .destructive) {
+                                    title.wrappedValue.savedClips.removeAll { $0.id == clip.id }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Remove clip")
+                            }
+                        }
+                    }
+                }
+
+                if t.allClipsForQueue.count > 1 {
+                    Toggle("Combine Clips into One File (with Chapters)", isOn: title.combineClipsIntoSingleFile)
+                }
+            } else if t.chapters.count > 1 {
                 let maxCh = t.chapters.count
                 let curStart = t.startChapter ?? 1
                 let curEnd = t.endChapter ?? maxCh
@@ -208,12 +301,33 @@ struct EncodeSettingsPanel: View {
                         .frame(width: 82)
                     }
                 }
+
+                Toggle("Split into Individual File per Chapter", isOn: title.splitByChapter)
             }
+
+            let clipCount = t.allClipsForQueue.count
+            let chapterCount = (!t.hasAnyClips && t.splitByChapter && t.chapters.count > 1)
+                ? max(1, (t.endChapter ?? t.chapters.count) - (t.startChapter ?? 1) + 1)
+                : 0
+            let actionPrefix = isRemux ? "Remux" : "Queue"
+            let actionLabel: String = {
+                if clipCount > 1 && t.combineClipsIntoSingleFile {
+                    return "\(actionPrefix) Title \(t.index) (\(clipCount) Clips → 1 File)"
+                } else if clipCount > 1 {
+                    return "\(actionPrefix) Title \(t.index) (\(clipCount) Clips)"
+                } else if clipCount == 1 {
+                    return "\(actionPrefix) Title \(t.index) Clip"
+                } else if chapterCount > 0 {
+                    return "\(actionPrefix) Title \(t.index) (\(chapterCount) Chapter Files)"
+                } else {
+                    return "\(actionPrefix) Title \(t.index) Only"
+                }
+            }()
 
             Button {
                 appState.enqueueSingleTitle(t, for: dvd.id)
             } label: {
-                Label("Queue Title \(t.index) Only", systemImage: "plus.circle")
+                Label(actionLabel, systemImage: "plus.circle")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -509,8 +623,34 @@ struct EncodeSettingsPanel: View {
         }
     }
 
+    private var remuxSection: some View {
+        Section {
+            Toggle("Include Subtitles (VobSub)", isOn: $dvd.settings.remuxIncludeSubtitles)
+            Toggle("Preserve Chapters", isOn: $dvd.settings.preserveChapters)
+        } header: {
+            HStack(spacing: 8) {
+                Text("Remux (Lossless MKV)")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("Original MPEG-2 + Audio")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("Copies original MPEG-2 video (including interlacing & field flags) and all audio tracks untouched into .mkv — ideal for VapourBox / QTGMC.")
+        }
+    }
+
     private var outputSection: some View {
         Section {
+            Picker("Mode", selection: $dvd.settings.processingMode) {
+                ForEach(ProcessingMode.allCases) { mode in
+                    Text(mode.shortLabel).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
             LabeledContent("Folder") {
                 HStack(spacing: 6) {
                     Text(URL(fileURLWithPath: dvd.settings.outputDirectoryPath).lastPathComponent)

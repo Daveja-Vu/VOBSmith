@@ -12,6 +12,10 @@ struct TitlePreviewPanel: View {
     let selectedTitle: DVDTitle?
     var isFullScreen: Bool = false
     var onToggleFullScreen: (() -> Void)? = nil
+    var onSetClipIn: ((Double) -> Void)? = nil
+    var onSetClipOut: ((Double) -> Void)? = nil
+    var onAddClip: (() -> Void)? = nil
+    var onClearClip: (() -> Void)? = nil
 
     @StateObject private var scrubState = PreviewScrubState()
 
@@ -25,9 +29,22 @@ struct TitlePreviewPanel: View {
                             .font(.headline)
                             .lineLimit(1)
                         if let title = selectedTitle {
-                            Text("\(title.formattedDuration) • \(title.resolutionSummary)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text("\(title.formattedDuration) • \(title.resolutionSummary)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if !title.savedClips.isEmpty {
+                                    Text("• \(title.savedClips.count) clip\(title.savedClips.count == 1 ? "" : "s")")
+                                        .font(.caption.monospacedDigit().weight(.medium))
+                                        .foregroundStyle(.cyan)
+                                }
+                                if title.hasCustomClipRange {
+                                    Text("• Draft \(DVDChapter.formatTime(title.effectiveClipStart))–\(DVDChapter.formatTime(title.effectiveClipEnd))")
+                                        .font(.caption.monospacedDigit().weight(.medium))
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .lineLimit(1)
                         }
                     }
 
@@ -51,7 +68,14 @@ struct TitlePreviewPanel: View {
                 RoundedRectangle(cornerRadius: isFullScreen ? 0 : 14, style: .continuous)
                     .fill(.black)
 
-                MPVVideoView(controller: player, onDoubleClick: onToggleFullScreen)
+                MPVVideoView(
+                    controller: player,
+                    onDoubleClick: onToggleFullScreen,
+                    onFrameStep: { forward in
+                        guard player.isLoaded else { return }
+                        player.stepFrame(forward: forward)
+                    }
+                )
                     .clipShape(RoundedRectangle(cornerRadius: isFullScreen ? 0 : 14, style: .continuous))
 
                 if let err = player.errorMessage {
@@ -120,6 +144,66 @@ struct TitlePreviewPanel: View {
                     }
                 )
                 .disabled(!player.isLoaded)
+                .overlay {
+                    if let title = selectedTitle, title.hasAnyClips, totalDur > 0 {
+                        GeometryReader { geo in
+                            let inset: CGFloat = 8
+                            let usableWidth = max(1, geo.size.width - inset * 2)
+
+                            ZStack(alignment: .leading) {
+                                // Saved clips in cyan
+                                ForEach(title.savedClips) { clip in
+                                    let sFrac = max(0, min(1, clip.startSeconds / totalDur))
+                                    let eFrac = max(sFrac, min(1, clip.endSeconds / totalDur))
+                                    let sX = inset + usableWidth * sFrac
+                                    let eX = inset + usableWidth * eFrac
+                                    let w = max(4, eX - sX)
+
+                                    Capsule()
+                                        .fill(Color.cyan.opacity(0.75))
+                                        .frame(width: w, height: 5)
+                                        .offset(x: sX)
+
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.cyan)
+                                        .frame(width: 2, height: 11)
+                                        .offset(x: sX - 1)
+
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.cyan)
+                                        .frame(width: 2, height: 11)
+                                        .offset(x: eX - 1)
+                                }
+
+                                // Active In/Out draft range on top in orange
+                                if title.hasCustomClipRange {
+                                    let startFrac = max(0, min(1, title.effectiveClipStart / totalDur))
+                                    let endFrac = max(startFrac, min(1, title.effectiveClipEnd / totalDur))
+                                    let startX = inset + usableWidth * startFrac
+                                    let endX = inset + usableWidth * endFrac
+                                    let barWidth = max(4, endX - startX)
+
+                                    Capsule()
+                                        .fill(Color.orange.opacity(0.9))
+                                        .frame(width: barWidth, height: 5)
+                                        .offset(x: startX)
+
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.orange)
+                                        .frame(width: 2.5, height: 13)
+                                        .offset(x: startX - 1.25)
+
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.orange)
+                                        .frame(width: 2.5, height: 13)
+                                        .offset(x: endX - 1.25)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
 
                 Text(DVDChapter.formatTime(totalDur))
                     .font(.caption.monospacedDigit())
@@ -193,6 +277,46 @@ struct TitlePreviewPanel: View {
                 .frame(width: 68)
                 .disabled(!player.isLoaded)
                 .help("Preview volume (\(Int(player.volume.rounded()))%)")
+
+                if selectedTitle != nil, onSetClipIn != nil, onSetClipOut != nil {
+                    Divider()
+                        .frame(height: 16)
+
+                    Button {
+                        onSetClipIn?(player.currentTime)
+                    } label: {
+                        Image(systemName: "arrow.right.to.line")
+                    }
+                    .disabled(!player.isLoaded)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help("Set Clip Start (In) at current time (⌘[)")
+
+                    Button {
+                        onSetClipOut?(player.currentTime)
+                    } label: {
+                        Image(systemName: "arrow.left.to.line")
+                    }
+                    .disabled(!player.isLoaded)
+                    .keyboardShortcut("]", modifiers: .command)
+                    .help("Set Clip End (Out) at current time (⌘])")
+
+                    Button {
+                        onAddClip?()
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(!(selectedTitle?.hasCustomClipRange ?? false))
+                    .keyboardShortcut("k", modifiers: .command)
+                    .help("Save current In/Out range as a clip and mark another (⌘K)")
+
+                    Button {
+                        onClearClip?()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .disabled(!(selectedTitle?.hasCustomClipRange ?? false))
+                    .help("Clear current In/Out markers")
+                }
 
                 Spacer()
 
