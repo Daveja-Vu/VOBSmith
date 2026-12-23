@@ -65,6 +65,19 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+set_single_rpath() {
+    local target="$1"
+    local desired_rpath="$2"
+    local rpath
+    while IFS= read -r rpath; do
+        [[ -n "$rpath" ]] || continue
+        install_name_tool -delete_rpath "$rpath" "$target" 2>/dev/null || true
+    done < <(otool -l "$target" | awk '/cmd LC_RPATH/{flag=1; next} flag && /path /{print $2; flag=0}')
+    if [[ -n "$desired_rpath" ]]; then
+        install_name_tool -add_rpath "$desired_rpath" "$target"
+    fi
+}
+
 if [[ "$BUNDLE_DEPS" == "1" ]]; then
     echo "==> Bundling Homebrew dylibs (libmpv, libdvdread) & HandBrakeCLI..."
     if [[ -x "/opt/homebrew/bin/HandBrakeCLI" ]]; then
@@ -73,17 +86,27 @@ if [[ "$BUNDLE_DEPS" == "1" ]]; then
     fi
 
     if command -v dylibbundler >/dev/null 2>&1; then
-        dylibbundler -of -cd -b \
-            -x "$APP_BUNDLE/Contents/MacOS/$APP_NAME" \
-            -d "$APP_BUNDLE/Contents/Frameworks" \
-            -p "@executable_path/../Frameworks/"
-
+        DYLIBBUNDLER_ARGS=(
+            -of -cd -b -ns
+            -x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+            -d "$APP_BUNDLE/Contents/Frameworks"
+            -p "@rpath/"
+        )
         if [[ -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" ]]; then
-            dylibbundler -of -cd -b \
-                -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" \
-                -d "$APP_BUNDLE/Contents/Frameworks" \
-                -p "@executable_path/../../Frameworks/"
+            DYLIBBUNDLER_ARGS+=(-x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI")
         fi
+        dylibbundler "${DYLIBBUNDLER_ARGS[@]}"
+
+        echo "==> Normalizing LC_RPATH entries (removing duplicates)..."
+        set_single_rpath "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "@executable_path/../Frameworks"
+        if [[ -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" ]]; then
+            set_single_rpath "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" "@executable_path/../../Frameworks"
+        fi
+        for dylib in "$APP_BUNDLE/Contents/Frameworks"/*.dylib; do
+            [[ -f "$dylib" ]] || continue
+            chmod u+w "$dylib"
+            set_single_rpath "$dylib" "@loader_path"
+        done
     else
         echo "Warning: dylibbundler not installed (brew install dylibbundler). Copying direct dylibs only."
         for lib in /opt/homebrew/lib/libmpv.2.dylib /opt/homebrew/lib/libdvdread.8.dylib; do
@@ -95,6 +118,28 @@ if [[ "$BUNDLE_DEPS" == "1" ]]; then
 fi
 
 echo "==> Ad-hoc code signing $APP_BUNDLE..."
+for dylib in "$APP_BUNDLE/Contents/Frameworks"/*.dylib; do
+    [[ -f "$dylib" ]] || continue
+    codesign --force --sign - "$dylib"
+done
+if [[ -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" ]]; then
+    codesign --force --sign - "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI"
+fi
 codesign --force --deep --sign - "$APP_BUNDLE"
+
+if [[ "$BUNDLE_DEPS" == "1" ]]; then
+    echo "==> Verifying bundled binaries have no duplicate LC_RPATHs..."
+    for bin in "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" "$APP_BUNDLE/Contents/Frameworks"/*.dylib; do
+        [[ -f "$bin" ]] || continue
+        dups="$(otool -l "$bin" | awk '/cmd LC_RPATH/{flag=1; next} flag && /path /{print $2; flag=0}' | sort | uniq -d)"
+        if [[ -n "$dups" ]]; then
+            echo "Error: Duplicate LC_RPATH in $bin: $dups"
+            exit 1
+        fi
+    done
+    if [[ -x "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" ]]; then
+        "$APP_BUNDLE/Contents/Resources/bin/HandBrakeCLI" --version >/dev/null
+    fi
+fi
 
 echo "==> Done: $APP_BUNDLE"
