@@ -75,7 +75,7 @@ struct MergeTitlesWindowHost: View {
             ContentUnavailableView(
                 "No Titles Selected to Merge",
                 systemImage: "film.stack",
-                description: Text("Check 2 or more titles in the main window and click \"Merge Checked into One File…\".")
+                description: Text("Select 2 or more titles in the main window and click \"Merge Selected into One File…\".")
             )
             .frame(minWidth: 480, minHeight: 320)
         }

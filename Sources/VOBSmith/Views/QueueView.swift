@@ -97,7 +97,7 @@ struct QueueView: View {
                 ContentUnavailableView(
                     "Queue is Empty",
                     systemImage: "tray",
-                    description: Text("Select titles from a loaded DVD and click \"Queue Checked Titles\" below the preview.")
+                    description: Text("Select titles from a loaded DVD and click \"Queue Selected Titles\" below the title list.")
                 )
             } else {
                 List {

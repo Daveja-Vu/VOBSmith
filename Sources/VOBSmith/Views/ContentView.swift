@@ -98,14 +98,22 @@ struct ContentView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.red)
                                 } else {
-                                    let selCount = appState.visibleTitles(for: dvd).filter(\.isSelected).count
-                                    Text("\(selCount)/\(dvd.titles.count) titles checked")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                    let analyzingCount = dvd.titles.filter { $0.interlaceStatus == .analyzing }.count
+                                    if analyzingCount > 0 {
+                                        let doneCount = dvd.titles.count - analyzingCount
+                                        Text("Analyzing \(doneCount)/\(dvd.titles.count)…")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        let selCount = appState.visibleTitles(for: dvd).filter(\.isSelected).count
+                                        Text("\(selCount)/\(dvd.titles.count) titles selected")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                             Spacer()
-                            if dvd.isScanning {
+                            if dvd.isScanning || dvd.titles.contains(where: { $0.interlaceStatus == .analyzing }) {
                                 ProgressView()
                                     .controlSize(.small)
                             }
@@ -245,10 +253,17 @@ struct ContentView: View {
     }
 }
 
+@MainActor
+private final class DVDWorkspaceLayoutState: ObservableObject {
+    @Published var titleListWidth: CGFloat = 330
+    var dragStartWidth: CGFloat?
+}
+
 struct DVDWorkspaceView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.openWindow) private var openWindow
     @Binding var dvd: DVDSource
+    @StateObject private var layoutState = DVDWorkspaceLayoutState()
 
     private func bindingForTitle(id: UUID) -> Binding<DVDTitle>? {
         guard let initial = dvd.titles.first(where: { $0.id == id }) else {
@@ -275,9 +290,36 @@ struct DVDWorkspaceView: View {
         HStack(spacing: 0) {
             if !appState.isPlayerFullScreen {
                 titleListPane
-                    .frame(width: 290)
+                    .frame(width: layoutState.titleListWidth)
 
-                Divider()
+                // Draggable vertical divider to resize the title list pane smoothly
+                ZStack {
+                    Divider()
+                    Color.clear
+                        .frame(width: 7)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                NSCursor.resizeLeftRight.push()
+                            } else {
+                                NSCursor.pop()
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .onChanged { value in
+                                    if layoutState.dragStartWidth == nil {
+                                        layoutState.dragStartWidth = layoutState.titleListWidth
+                                    }
+                                    let proposed = (layoutState.dragStartWidth ?? 330) + value.translation.width
+                                    layoutState.titleListWidth = min(max(proposed, 260), 540)
+                                }
+                                .onEnded { _ in
+                                    layoutState.dragStartWidth = nil
+                                }
+                        )
+                }
+                .frame(width: 7)
             }
 
             VStack(spacing: 0) {
@@ -348,14 +390,30 @@ struct DVDWorkspaceView: View {
         VStack(spacing: 0) {
             // Compact filter & selection header
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(dvd.displayName)
                         .font(.headline)
                         .lineLimit(1)
-                    let visible = appState.visibleTitles(for: dvd)
-                    Text("\(visible.filter(\.isSelected).count) of \(visible.count) titles checked")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    let analyzingCount = dvd.titles.filter { $0.interlaceStatus == .analyzing }.count
+                    if dvd.isScanning {
+                        Text("Scanning DVD structure…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if analyzingCount > 0 {
+                        let doneCount = dvd.titles.count - analyzingCount
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Analyzing interlacing (\(doneCount)/\(dvd.titles.count))…")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        let visible = appState.visibleTitles(for: dvd)
+                        Text("\(visible.filter(\.isSelected).count) of \(visible.count) titles selected")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Spacer()
@@ -367,13 +425,13 @@ struct DVDWorkspaceView: View {
                         }
                     }
                     Divider()
-                    Button("Check All Visible") {
+                    Button("Select All Visible") {
                         let visibleIDs = Set(appState.visibleTitles(for: dvd).map(\.id))
                         for i in dvd.titles.indices where visibleIDs.contains(dvd.titles[i].id) {
                             dvd.titles[i].isSelected = true
                         }
                     }
-                    Button("Uncheck All") {
+                    Button("Deselect All") {
                         for i in dvd.titles.indices {
                             dvd.titles[i].isSelected = false
                         }
@@ -387,7 +445,7 @@ struct DVDWorkspaceView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Sort, filter, and bulk-check titles")
+                .help("Sort, filter, and bulk-select titles")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -430,34 +488,34 @@ struct DVDWorkspaceView: View {
                 Divider()
 
                 // Always-visible batch action bar pinned at the bottom of the title list
-                let checkedTitles = appState.visibleTitles(for: dvd).filter(\.isSelected)
-                let checkedCount = checkedTitles.count
+                let selectedTitles = appState.visibleTitles(for: dvd).filter(\.isSelected)
+                let selectedCount = selectedTitles.count
                 VStack(spacing: 8) {
                     Button {
                         appState.enqueueSelectedTitles(for: dvd.id)
                     } label: {
                         Label(
-                            "Queue \(checkedCount) Checked Title\(checkedCount == 1 ? "" : "s")",
+                            "Queue \(selectedCount) Selected Title\(selectedCount == 1 ? "" : "s")",
                             systemImage: "plus.circle.fill"
                         )
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(checkedCount == 0 || dvd.isScanning)
+                    .disabled(selectedCount == 0 || dvd.isScanning)
 
                     Button {
-                        let checked = appState.visibleTitles(for: dvd).filter(\.isSelected)
-                        appState.prepareMergeSession(for: dvd, titles: checked)
+                        let selected = appState.visibleTitles(for: dvd).filter(\.isSelected)
+                        appState.prepareMergeSession(for: dvd, titles: selected)
                         openWindow(id: "merge-titles")
                     } label: {
-                        Label("Merge Checked into One File…", systemImage: "film.stack")
+                        Label("Merge Selected into One File…", systemImage: "film.stack")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
-                    .disabled(checkedCount < 2 || dvd.isScanning)
-                    .help("Combine 2 or more checked titles into a single file with chapter markers")
+                    .disabled(selectedCount < 2 || dvd.isScanning)
+                    .help("Combine 2 or more selected titles into a single file with chapter markers")
                 }
                 .padding(12)
                 .background(.bar)
@@ -482,14 +540,20 @@ private struct TitleRowView: View {
                 HStack(spacing: 5) {
                     Text("Title \(title.index)")
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                     Text(title.formattedDuration)
                         .font(.caption.monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                     if let dupOf = title.duplicateOfTitleIndex {
                         Text("Dup of T\(dupOf)")
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.purple.opacity(0.16), in: Capsule())
@@ -497,6 +561,8 @@ private struct TitleRowView: View {
                     } else if let clipOf = title.subsetOfTitleIndex {
                         Text("Clip of T\(clipOf)")
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.blue.opacity(0.16), in: Capsule())
@@ -505,6 +571,8 @@ private struct TitleRowView: View {
                     if title.interlaceStatus == .interlaced {
                         Text("Interlaced")
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.orange.opacity(0.18), in: Capsule())
@@ -512,6 +580,8 @@ private struct TitleRowView: View {
                     } else if title.interlaceStatus == .progressive {
                         Text("Progressive")
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.green.opacity(0.16), in: Capsule())
@@ -519,6 +589,8 @@ private struct TitleRowView: View {
                     } else if title.interlaceStatus == .mixed {
                         Text("Mixed")
                             .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.yellow.opacity(0.22), in: Capsule())

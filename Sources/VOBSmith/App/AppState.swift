@@ -523,7 +523,7 @@ final class AppState: ObservableObject {
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let selected = visibleTitles(for: dvd).filter { $0.isSelected }
         guard !selected.isEmpty else {
-            showStatusBanner("Check at least one title to add to the queue.")
+            showStatusBanner("Select at least one title to add to the queue.")
             return
         }
         enqueueTitles(selected, for: dvd)

@@ -116,7 +116,6 @@ struct EncodeSettingsPanel: View {
                 appState.enqueueSingleTitle(t, for: dvd.id)
             } label: {
                 Label("Queue Title \(t.index) Only", systemImage: "plus.circle")
-                    .foregroundStyle(Color.accentColor)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
