@@ -324,12 +324,12 @@ struct DVDWorkspaceView: View {
                     Spacer()
                     Button("View Queue") {
                         appState.sidebarSelection = .queue
-                        appState.statusBanner = nil
+                        appState.dismissStatusBanner()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     Button {
-                        appState.statusBanner = nil
+                        appState.dismissStatusBanner()
                     } label: {
                         Image(systemName: "xmark")
                     }

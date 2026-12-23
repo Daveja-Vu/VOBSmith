@@ -38,6 +38,7 @@ final class AppState: ObservableObject {
     private var lastPreviewKey: String?
     private var didEnterNativeFullScreen = false
     private var escapeKeyMonitor: Any?
+    private var bannerDismissTask: Task<Void, Never>?
 
     init() {
         signal(SIGPIPE, SIG_IGN)
@@ -152,6 +153,22 @@ final class AppState: ObservableObject {
         EncodePreset.builtInPresets + customPresets
     }
 
+    func showStatusBanner(_ message: String, autoDismissAfter seconds: Double = 4.5) {
+        bannerDismissTask?.cancel()
+        statusBanner = message
+        bannerDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.statusBanner = nil
+        }
+    }
+
+    func dismissStatusBanner() {
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
+        statusBanner = nil
+    }
+
     func saveCustomPreset(name: String, from settings: EncodeSettings) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -161,7 +178,7 @@ final class AppState: ObservableObject {
             customPresets.append(EncodePreset(name: trimmed, isBuiltIn: false, settings: settings))
         }
         persistCustomPresets()
-        statusBanner = "Saved preset \"\(trimmed)\"."
+        showStatusBanner("Saved preset \"\(trimmed)\".")
     }
 
     func deleteCustomPreset(_ id: UUID) {
@@ -485,9 +502,9 @@ final class AppState: ObservableObject {
         let autoStart = defaultSettings.autoStartQueue
         queueManager.enqueue([job], autoStart: autoStart)
         if autoStart {
-            statusBanner = "Queued merged file (\(config.segments.count) titles) from \(dvd.displayName)."
+            showStatusBanner("Queued merged file (\(config.segments.count) titles) from \(dvd.displayName).")
         } else {
-            statusBanner = "Added merged file (\(config.segments.count) titles) to the queue (click Start Queue when ready)."
+            showStatusBanner("Added merged file (\(config.segments.count) titles) to the queue (click Start Queue when ready).")
         }
         var updatedDefaults = dvd.settings
         updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
@@ -506,7 +523,7 @@ final class AppState: ObservableObject {
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let selected = visibleTitles(for: dvd).filter { $0.isSelected }
         guard !selected.isEmpty else {
-            statusBanner = "Check at least one title to add to the queue."
+            showStatusBanner("Check at least one title to add to the queue.")
             return
         }
         enqueueTitles(selected, for: dvd)
@@ -621,9 +638,9 @@ final class AppState: ObservableObject {
         let autoStart = defaultSettings.autoStartQueue
         queueManager.enqueue(jobs, autoStart: autoStart)
         if autoStart {
-            statusBanner = "Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") from \(dvd.displayName) to the queue."
+            showStatusBanner("Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") from \(dvd.displayName) to the queue.")
         } else {
-            statusBanner = "Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") to the queue (click Start Queue when ready)."
+            showStatusBanner("Added \(jobs.count) title\(jobs.count == 1 ? "" : "s") to the queue (click Start Queue when ready).")
         }
         var updatedDefaults = dvd.settings
         updatedDefaults.autoStartQueue = defaultSettings.autoStartQueue
