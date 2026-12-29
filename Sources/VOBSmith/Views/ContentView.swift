@@ -471,34 +471,26 @@ struct DVDWorkspaceView: View {
 
                 Spacer()
 
-                Menu {
-                    Picker("Sort By", selection: $appState.titleSortOrder) {
-                        ForEach(TitleSortOrder.allCases) { order in
-                            Text(order.displayName).tag(order)
-                        }
-                    }
-                    Divider()
-                    Button("Select All Visible") {
+                TitleListFilterMenu(
+                    dvdID: dvd.id,
+                    sortOrder: $appState.titleSortOrder,
+                    hideDuplicates: $appState.hideExactDuplicates,
+                    hideClips: $appState.hideClips,
+                    hideShortTitles: $appState.hideShortTitles,
+                    minDurationSeconds: appState.minDurationFilterSeconds,
+                    onSelectAll: {
                         let visibleIDs = Set(appState.visibleTitles(for: dvd).map(\.id))
                         for i in dvd.titles.indices where visibleIDs.contains(dvd.titles[i].id) {
                             dvd.titles[i].isSelected = true
                         }
-                    }
-                    Button("Deselect All") {
+                    },
+                    onDeselectAll: {
                         for i in dvd.titles.indices {
                             dvd.titles[i].isSelected = false
                         }
                     }
-                    Divider()
-                    Toggle("Hide Exact Duplicates", isOn: $appState.hideExactDuplicates)
-                    Toggle("Hide Clips of Larger Titles", isOn: $appState.hideClips)
-                    Toggle("Hide Titles Under \(Int(appState.minDurationFilterSeconds))s", isOn: $appState.hideShortTitles)
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Sort, filter, and bulk-select titles")
+                )
+                .equatable()
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -575,6 +567,48 @@ struct DVDWorkspaceView: View {
                 .background(.bar)
             }
         }
+    }
+}
+
+private struct TitleListFilterMenu: View, Equatable {
+    let dvdID: UUID
+    @Binding var sortOrder: TitleSortOrder
+    @Binding var hideDuplicates: Bool
+    @Binding var hideClips: Bool
+    @Binding var hideShortTitles: Bool
+    let minDurationSeconds: Double
+    let onSelectAll: () -> Void
+    let onDeselectAll: () -> Void
+
+    static func == (lhs: TitleListFilterMenu, rhs: TitleListFilterMenu) -> Bool {
+        lhs.dvdID == rhs.dvdID
+            && lhs.sortOrder == rhs.sortOrder
+            && lhs.hideDuplicates == rhs.hideDuplicates
+            && lhs.hideClips == rhs.hideClips
+            && lhs.hideShortTitles == rhs.hideShortTitles
+            && lhs.minDurationSeconds == rhs.minDurationSeconds
+    }
+
+    var body: some View {
+        Menu {
+            Picker("Sort By", selection: $sortOrder) {
+                ForEach(TitleSortOrder.allCases) { order in
+                    Text(order.displayName).tag(order)
+                }
+            }
+            Divider()
+            Button("Select All Visible", action: onSelectAll)
+            Button("Deselect All", action: onDeselectAll)
+            Divider()
+            Toggle("Hide Exact Duplicates", isOn: $hideDuplicates)
+            Toggle("Hide Clips of Larger Titles", isOn: $hideClips)
+            Toggle("Hide Titles Under \(Int(minDurationSeconds))s", isOn: $hideShortTitles)
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Sort, filter, and bulk-select titles")
     }
 }
 
