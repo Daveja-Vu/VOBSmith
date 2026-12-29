@@ -246,13 +246,14 @@ final class AppState: ObservableObject {
 
     func openFolderPicker() {
         let panel = NSOpenPanel()
-        panel.title = "Select DVD Folder(s) or ISO/IMG Disc Images"
+        panel.title = "Select DVD Folder(s), ISO/IMG Disc Images, or MPEG-2 MKV Remuxes"
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
         var types: [UTType] = []
         if let iso = UTType(filenameExtension: "iso") { types.append(iso) }
         if let img = UTType(filenameExtension: "img") { types.append(img) }
+        if let mkv = UTType(filenameExtension: "mkv") { types.append(mkv) }
         if !types.isEmpty {
             panel.allowedContentTypes = types
         }
@@ -278,27 +279,52 @@ final class AppState: ObservableObject {
     }
 
     func addFolders(_ urls: [URL]) {
-        var invalidItems: [(name: String, reason: String)] = []
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var invalidItems: [(name: String, reason: String)] = []
+            var totalSkippedMKVs = 0
 
-        for url in urls {
-            if let errorReason = DVDSource.validationError(for: url) {
-                invalidItems.append((name: url.lastPathComponent, reason: errorReason))
-                continue
+            for url in urls {
+                let discovery = await DVDScanner.discoverSource(at: url)
+                switch discovery {
+                case .dvd:
+                    let candidate = DVDSource(folderURL: url, settings: self.defaultSettings, isScanning: true)
+                    if let existing = self.sources.first(where: { $0.dvdDevicePath == candidate.dvdDevicePath }) {
+                        self.sidebarSelection = .dvd(existing.id)
+                        continue
+                    }
+                    self.sources.append(candidate)
+                    self.sidebarSelection = .dvd(candidate.id)
+                    self.scanSource(id: candidate.id)
+
+                case .mkvFiles(let files, let skipped):
+                    totalSkippedMKVs += skipped
+                    let candidate = DVDSource(
+                        folderURL: url,
+                        mkvFileURLs: files,
+                        settings: self.defaultSettings,
+                        isScanning: true
+                    )
+                    if let existing = self.sources.first(where: { $0.dvdDevicePath == candidate.dvdDevicePath }) {
+                        self.sidebarSelection = .dvd(existing.id)
+                        continue
+                    }
+                    self.sources.append(candidate)
+                    self.sidebarSelection = .dvd(candidate.id)
+                    self.scanSource(id: candidate.id)
+
+                case .invalid(let reason):
+                    invalidItems.append((name: url.lastPathComponent, reason: reason))
+                }
             }
 
-            // Avoid duplicates by resolved device path
-            let candidate = DVDSource(folderURL: url, settings: defaultSettings, isScanning: true)
-            if let existing = sources.first(where: { $0.dvdDevicePath == candidate.dvdDevicePath }) {
-                sidebarSelection = .dvd(existing.id)
-                continue
+            if totalSkippedMKVs > 0 {
+                self.showStatusBanner("Skipped \(totalSkippedMKVs) non-MPEG-2 .mkv file\(totalSkippedMKVs == 1 ? "" : "s").")
             }
-            sources.append(candidate)
-            sidebarSelection = .dvd(candidate.id)
-            scanSource(id: candidate.id)
-        }
 
-        if !invalidItems.isEmpty {
-            presentInvalidSourceAlert(invalidItems)
+            if !invalidItems.isEmpty {
+                self.presentInvalidSourceAlert(invalidItems)
+            }
         }
     }
 
@@ -306,13 +332,13 @@ final class AppState: ObservableObject {
         let alert = NSAlert()
         alert.alertStyle = .warning
         if items.count == 1, let item = items.first {
-            alert.messageText = "Not a Valid DVD Source"
+            alert.messageText = "Not a Valid DVD or MPEG-2 Remux Source"
             alert.informativeText = "“\(item.name)” could not be opened.\n\n\(item.reason)"
         } else {
-            alert.messageText = "Some Items Are Not Valid DVD Sources"
+            alert.messageText = "Some Items Could Not Be Opened"
             let lines = items.prefix(8).map { "• \($0.name)" }.joined(separator: "\n")
             let extra = items.count > 8 ? "\n…and \(items.count - 8) more." : ""
-            alert.informativeText = "The following items were skipped because VOBSmith only opens DVD folders (VIDEO_TS) and .iso / .img disc images:\n\n\(lines)\(extra)"
+            alert.informativeText = "The following items were skipped because VOBSmith only opens DVD folders (VIDEO_TS), .iso / .img disc images, and MPEG-2 DVD remux .mkv files:\n\n\(lines)\(extra)"
         }
         alert.addButton(withTitle: "OK")
         alert.runModal()
@@ -341,12 +367,20 @@ final class AppState: ObservableObject {
     func scanSource(id: UUID) {
         guard let idx = sources.firstIndex(where: { $0.id == id }) else { return }
         let devicePath = sources[idx].dvdDevicePath
+        let mkvFiles = sources[idx].mkvFileURLs
+        let isMKV = sources[idx].isMKVSource
         sources[idx].isScanning = true
         sources[idx].scanError = nil
 
         Task {
             do {
-                let titles = try await DVDScanner.scan(dvdDevicePath: devicePath)
+                let titles: [DVDTitle]
+                if isMKV {
+                    let targets = mkvFiles.isEmpty ? [URL(fileURLWithPath: devicePath)] : mkvFiles
+                    titles = try await DVDScanner.scanMKVFiles(targets)
+                } else {
+                    titles = try await DVDScanner.scan(dvdDevicePath: devicePath)
+                }
                 guard let currentIdx = self.sources.firstIndex(where: { $0.id == id }) else { return }
                 self.sources[currentIdx].titles = titles
                 self.sources[currentIdx].isScanning = false
@@ -367,19 +401,21 @@ final class AppState: ObservableObject {
     func detectInterlacing(for dvdID: UUID) {
         guard let idx = sources.firstIndex(where: { $0.id == dvdID }) else { return }
         let devicePath = sources[idx].dvdDevicePath
-        let titleRefs = sources[idx].titles.map { ($0.id, $0.index) }
+        let titleRefs = sources[idx].titles.map { ($0.id, $0.index, $0.sourceFilePath, $0.durationSeconds) }
         for tIdx in sources[idx].titles.indices {
             sources[idx].titles[tIdx].interlaceStatus = .analyzing
         }
 
         Task {
-            for (titleID, titleIndex) in titleRefs {
+            for (titleID, titleIndex, sourceFilePath, durationSeconds) in titleRefs {
                 // Stop early if the user removed this DVD source
                 guard self.sources.contains(where: { $0.id == dvdID }) else { return }
 
                 let detected = await InterlaceDetector.detect(
                     dvdDevicePath: devicePath,
-                    titleIndex: titleIndex
+                    titleIndex: titleIndex,
+                    sourceFilePath: sourceFilePath,
+                    durationSeconds: durationSeconds
                 )
 
                 guard let dvdIdx = self.sources.firstIndex(where: { $0.id == dvdID }),
@@ -463,16 +499,18 @@ final class AppState: ObservableObject {
             editingClipID = nil
             selectedTitleID = title.id
         }
-        let previewKey = "\(dvd.dvdDevicePath)#\(title.index)"
+        let previewKey = title.sourceFilePath ?? "\(dvd.dvdDevicePath)#\(title.index)"
         let effectiveDeinterlace = title.deinterlaceOverride ?? dvd.settings.deinterlaceMode
         player.setDeinterlacePreview(effectiveDeinterlace != .off)
         guard lastPreviewKey != previewKey else { return }
         lastPreviewKey = previewKey
         let shouldPlay = autoPlay ?? player.isPlaying
+        let label = title.sourceTitleName ?? "\(dvd.displayName) — Title \(title.index)"
         player.loadTitle(
             dvdDevicePath: dvd.dvdDevicePath,
             titleIndex: title.index,
-            titleLabel: "\(dvd.displayName) — Title \(title.index)",
+            titleLabel: label,
+            sourceFilePath: title.sourceFilePath,
             autoPlay: shouldPlay
         )
     }
@@ -491,6 +529,7 @@ final class AppState: ObservableObject {
         let titleID = title.id
         let titleIndex = title.index
         let dvdPath = dvd.dvdDevicePath
+        let sourceFilePath = title.sourceFilePath
         let duration = title.durationSeconds
         let minClipDur = minDetectedClipSeconds
 
@@ -501,6 +540,7 @@ final class AppState: ObservableObject {
                     dvdDevicePath: dvdPath,
                     titleIndex: titleIndex,
                     titleDurationSeconds: duration,
+                    sourceFilePath: sourceFilePath,
                     mode: mode,
                     minClipDuration: minClipDur,
                     cancelToken: token,
@@ -917,6 +957,7 @@ final class AppState: ObservableObject {
                 id: UUID(),
                 dvdName: dvd.displayName,
                 dvdDevicePath: dvd.dvdDevicePath,
+                sourceFilePath: item.title.sourceFilePath,
                 titleIndex: item.title.index,
                 titleDurationSeconds: item.durationSeconds,
                 outputFilePath: finalPath,

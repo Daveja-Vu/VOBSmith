@@ -5,7 +5,7 @@ A native macOS SwiftUI application for browsing unencrypted `VIDEO_TS` DVD folde
 ## Features
 
 - **Per-Title DVD Browsing & Organization:**
-  - Drag and drop one or more `VIDEO_TS` folders or `.iso`/`.img` DVD disc images to inspect titles, durations, chapters, aspect ratios, and audio/subtitle tracks.
+  - Drag and drop one or more `VIDEO_TS` folders, `.iso`/`.img` DVD disc images, or **MPEG-2 `.mkv` DVD remuxes** (single files or folders of MakeMKV files; validated via `ffprobe` so re-encoded H.264/HEVC/AV1 MKVs are rejected) to inspect titles, durations, chapters, aspect ratios, and audio/subtitle tracks.
   - **Automatic Duplicate & Subset Detection (`libdvdread`):** Flags exact sector duplicates (`Dup of T#`) and clips contained inside larger titles (`Clip of T#`), with toggles to hide duplicates, hide clips, and configure the short-title threshold.
   - **Flexible Sorting & Resizable Title List:** Sort by Title Number, physical Disc Order (`VTS` / sector), or Duration (Longest First), with live interlace analysis progress.
 - **Live Zero-Transcode Preview (`libmpv` + `libdvdread`):**

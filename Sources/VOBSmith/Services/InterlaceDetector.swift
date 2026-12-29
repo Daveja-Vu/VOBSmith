@@ -37,7 +37,12 @@ struct InterlaceDetector {
     /// Samples 3 points (20%, 50%, 75%) from the given DVD title via `libdvdread`, pipes each
     /// through `ffmpeg -vf idet`, and aggregates motion-validated counts to classify whether the
     /// title is interlaced, progressive, or mixed/telecined.
-    static func detect(dvdDevicePath: String, titleIndex: Int) async -> InterlaceStatus {
+    static func detect(
+        dvdDevicePath: String,
+        titleIndex: Int,
+        sourceFilePath: String? = nil,
+        durationSeconds: Double = 0
+    ) async -> InterlaceStatus {
         guard let ffmpegPath = BinaryLocator.findFFmpeg() else {
             return .unknown
         }
@@ -47,14 +52,28 @@ struct InterlaceDetector {
                 let sampleFractions = [0.20, 0.50, 0.75]
                 var total = IdetCounts()
 
-                for fraction in sampleFractions {
-                    if let counts = analyzeSample(
-                        ffmpegPath: ffmpegPath,
-                        dvdDevicePath: dvdDevicePath,
-                        titleIndex: titleIndex,
-                        startFraction: fraction
-                    ) {
-                        total.merge(counts)
+                if let filePath = sourceFilePath {
+                    let dur = max(10.0, durationSeconds)
+                    for fraction in sampleFractions {
+                        let startSec = max(0, dur * fraction)
+                        if let counts = analyzeFileSample(
+                            ffmpegPath: ffmpegPath,
+                            filePath: filePath,
+                            startSeconds: startSec
+                        ) {
+                            total.merge(counts)
+                        }
+                    }
+                } else {
+                    for fraction in sampleFractions {
+                        if let counts = analyzeSample(
+                            ffmpegPath: ffmpegPath,
+                            dvdDevicePath: dvdDevicePath,
+                            titleIndex: titleIndex,
+                            startFraction: fraction
+                        ) {
+                            total.merge(counts)
+                        }
                     }
                 }
 
@@ -62,6 +81,38 @@ struct InterlaceDetector {
                 continuation.resume(returning: status)
             }
         }
+    }
+
+    private static func analyzeFileSample(
+        ffmpegPath: String,
+        filePath: String,
+        startSeconds: Double
+    ) -> IdetCounts? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpegPath)
+        process.arguments = [
+            "-hide_banner",
+            "-ss", String(format: "%.2f", startSeconds),
+            "-i", filePath,
+            "-vf", "idet",
+            "-frames:v", "160",
+            "-an",
+            "-sn",
+            "-f", "null",
+            "-"
+        ]
+        let stderrPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrPipe
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard let text = String(data: stderrData, encoding: .utf8) else { return nil }
+        return parseIdetCounts(text)
     }
 
     private static func analyzeSample(

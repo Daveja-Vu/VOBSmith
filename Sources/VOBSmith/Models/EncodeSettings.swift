@@ -543,6 +543,7 @@ enum MergeChapterMode: String, Codable, Sendable, CaseIterable, Identifiable {
 struct MergeSegment: Identifiable, Hashable, Codable, Sendable {
     let id: UUID
     let titleIndex: Int
+    let sourceFilePath: String?
     var chapterName: String
     let durationSeconds: Double
     let effectiveDeinterlace: DeinterlaceMode
@@ -555,6 +556,7 @@ struct MergeSegment: Identifiable, Hashable, Codable, Sendable {
     init(
         id: UUID = UUID(),
         titleIndex: Int,
+        sourceFilePath: String? = nil,
         chapterName: String,
         durationSeconds: Double,
         effectiveDeinterlace: DeinterlaceMode,
@@ -566,6 +568,7 @@ struct MergeSegment: Identifiable, Hashable, Codable, Sendable {
     ) {
         self.id = id
         self.titleIndex = titleIndex
+        self.sourceFilePath = sourceFilePath
         self.chapterName = chapterName
         self.durationSeconds = durationSeconds
         self.effectiveDeinterlace = effectiveDeinterlace
@@ -593,6 +596,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
     let id: UUID
     let dvdName: String
     let dvdDevicePath: String
+    let sourceFilePath: String?
     let titleIndex: Int
     let titleDurationSeconds: Double
     var outputFilePath: String
@@ -625,6 +629,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         id: UUID,
         dvdName: String,
         dvdDevicePath: String,
+        sourceFilePath: String? = nil,
         titleIndex: Int,
         titleDurationSeconds: Double,
         outputFilePath: String,
@@ -645,6 +650,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         self.id = id
         self.dvdName = dvdName
         self.dvdDevicePath = dvdDevicePath
+        self.sourceFilePath = sourceFilePath
         self.titleIndex = titleIndex
         self.titleDurationSeconds = titleDurationSeconds
         self.outputFilePath = outputFilePath
@@ -668,6 +674,7 @@ struct QueueJob: Identifiable, Hashable, Codable, Sendable {
         id = try c.decode(UUID.self, forKey: .id)
         dvdName = try c.decode(String.self, forKey: .dvdName)
         dvdDevicePath = try c.decode(String.self, forKey: .dvdDevicePath)
+        sourceFilePath = try c.decodeIfPresent(String.self, forKey: .sourceFilePath)
         titleIndex = try c.decode(Int.self, forKey: .titleIndex)
         titleDurationSeconds = try c.decode(Double.self, forKey: .titleDurationSeconds)
         outputFilePath = try c.decode(String.self, forKey: .outputFilePath)

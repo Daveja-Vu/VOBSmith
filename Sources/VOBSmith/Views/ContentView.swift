@@ -35,9 +35,9 @@ struct ContentView: View {
                 Button {
                     appState.openFolderPicker()
                 } label: {
-                    Label("Add DVD / ISO", systemImage: "folder.badge.plus")
+                    Label("Add DVD / ISO / MKV", systemImage: "folder.badge.plus")
                 }
-                .help("Open one or more DVD / VIDEO_TS folders or .iso/.img disc images (⌘O)")
+                .help("Open DVD / VIDEO_TS folders, .iso/.img disc images, or MPEG-2 .mkv remuxes (⌘O)")
 
                 if queueManager.isProcessing, let active = queueManager.activeJob {
                     Button {
@@ -219,12 +219,12 @@ struct ContentView: View {
         ContentUnavailableView {
             Label("Welcome to VOBSmith", systemImage: "opticaldisc")
         } description: {
-            Text("Drag and drop VIDEO_TS folders or .iso/.img disc images here to preview titles live and queue HEVC, AVC, or AV1 encodes.")
+            Text("Drag and drop VIDEO_TS folders, .iso/.img disc images, or MPEG-2 .mkv remuxes here to preview titles live and queue encodes or lossless remuxes.")
         } actions: {
             Button {
                 appState.openFolderPicker()
             } label: {
-                Label("Add DVD Folder or ISO…", systemImage: "folder.badge.plus")
+                Label("Add DVD, ISO, or MKV…", systemImage: "folder.badge.plus")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -661,10 +661,17 @@ private struct TitleRowView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text("Title \(title.index)")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize()
+                    if let mkvName = title.sourceTitleName, !mkvName.isEmpty {
+                        Text(mkvName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Text("Title \(title.index)")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Text(title.formattedDuration)
                         .font(.caption.monospacedDigit())
                         .lineLimit(1)

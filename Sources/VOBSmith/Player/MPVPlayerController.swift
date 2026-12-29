@@ -85,7 +85,13 @@ final class MPVPlayerController: ObservableObject {
         }, unmanaged)
     }
 
-    func loadTitle(dvdDevicePath: String, titleIndex: Int, titleLabel: String, autoPlay: Bool = true) {
+    func loadTitle(
+        dvdDevicePath: String,
+        titleIndex: Int,
+        titleLabel: String,
+        sourceFilePath: String? = nil,
+        autoPlay: Bool = true
+    ) {
         guard let mpv else { return }
         errorMessage = nil
         currentTitleLabel = titleLabel
@@ -94,7 +100,7 @@ final class MPVPlayerController: ObservableObject {
         isLoaded = false
         setSubtitleTrack(0)
 
-        let uri = "vobsmith://\(titleIndex)?path=\(dvdDevicePath)"
+        let uri = sourceFilePath ?? "vobsmith://\(titleIndex)?path=\(dvdDevicePath)"
         lastLoadedURI = uri
         pendingResumeTime = nil
         needsReloadOnRenderAttach = false

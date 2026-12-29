@@ -162,6 +162,10 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
     /// User selection & per-title overrides
     var isSelected: Bool
     var customOutputName: String
+    /// When non-nil, this title comes directly from an MPEG-2 `.mkv` remux file rather than a `VIDEO_TS`/ISO disc.
+    var sourceFilePath: String?
+    /// Optional default title label (e.g. `.mkv` filename stem) used when `customOutputName` is empty.
+    var sourceTitleName: String?
     var interlaceStatus: InterlaceStatus
     /// When `nil`, inherits the DVD's default deinterlace mode.
     var deinterlaceOverride: DeinterlaceMode?
@@ -200,6 +204,8 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         subsetOfTitleIndex: Int? = nil,
         isSelected: Bool = true,
         customOutputName: String = "",
+        sourceFilePath: String? = nil,
+        sourceTitleName: String? = nil,
         interlaceStatus: InterlaceStatus = .unknown,
         deinterlaceOverride: DeinterlaceMode? = nil,
         selectedAudioTrackNumber: Int? = nil,
@@ -230,6 +236,8 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         self.subsetOfTitleIndex = subsetOfTitleIndex
         self.isSelected = isSelected
         self.customOutputName = customOutputName
+        self.sourceFilePath = sourceFilePath
+        self.sourceTitleName = sourceTitleName
         self.interlaceStatus = interlaceStatus
         self.deinterlaceOverride = deinterlaceOverride
         self.selectedAudioTrackNumber = selectedAudioTrackNumber
@@ -325,6 +333,9 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
         if !trimmed.isEmpty {
             return Self.sanitizeFilename(trimmed)
         }
+        if let sourceTitleName, !sourceTitleName.isEmpty {
+            return Self.sanitizeFilename(sourceTitleName)
+        }
         return Self.sanitizeFilename(String(format: "%@ - Title %02d", dvdName, index))
     }
 
@@ -337,14 +348,17 @@ struct DVDTitle: Identifiable, Hashable, Codable, Sendable {
 
 struct DVDSource: Identifiable, Hashable, Codable, Sendable {
     static let supportedImageExtensions: Set<String> = ["iso", "img"]
+    static let supportedMKVExtensions: Set<String> = ["mkv"]
 
     let id: UUID
-    /// Path to a `VIDEO_TS` folder, its parent folder, or an `.iso` / `.img` DVD disc image.
+    /// Path to a `VIDEO_TS` folder, its parent folder, an `.iso` / `.img` disc image, or an MPEG-2 `.mkv` file/folder.
     let folderURL: URL
-    /// Display name derived from the DVD folder or disc image filename.
+    /// Display name derived from the DVD folder, disc image, or MKV filename.
     var displayName: String
     /// Optional custom subfolder name inside the output directory; defaults to `displayName` when empty.
     var customSubfolderName: String = ""
+    /// Non-empty when this source is a single MPEG-2 `.mkv` file or a folder of MPEG-2 `.mkv` files.
+    var mkvFileURLs: [URL] = []
     var titles: [DVDTitle]
     var settings: EncodeSettings
     var isScanning: Bool
@@ -355,6 +369,7 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
         folderURL: URL,
         displayName: String? = nil,
         customSubfolderName: String = "",
+        mkvFileURLs: [URL] = [],
         titles: [DVDTitle] = [],
         settings: EncodeSettings = EncodeSettings(),
         isScanning: Bool = false,
@@ -366,7 +381,7 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
             self.displayName = displayName
         } else {
             let ext = folderURL.pathExtension.lowercased()
-            if Self.supportedImageExtensions.contains(ext) {
+            if Self.supportedImageExtensions.contains(ext) || Self.supportedMKVExtensions.contains(ext) {
                 self.displayName = folderURL.deletingPathExtension().lastPathComponent
             } else if folderURL.lastPathComponent.uppercased() == "VIDEO_TS" {
                 self.displayName = folderURL.deletingLastPathComponent().lastPathComponent
@@ -375,10 +390,15 @@ struct DVDSource: Identifiable, Hashable, Codable, Sendable {
             }
         }
         self.customSubfolderName = customSubfolderName
+        self.mkvFileURLs = mkvFileURLs
         self.titles = titles
         self.settings = settings
         self.isScanning = isScanning
         self.scanError = scanError
+    }
+
+    var isMKVSource: Bool {
+        !mkvFileURLs.isEmpty || Self.supportedMKVExtensions.contains(folderURL.pathExtension.lowercased())
     }
 
     var effectiveSubfolderName: String {

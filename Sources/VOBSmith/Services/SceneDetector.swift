@@ -124,6 +124,7 @@ struct SceneDetector {
         dvdDevicePath: String,
         titleIndex: Int,
         titleDurationSeconds: Double,
+        sourceFilePath: String? = nil,
         mode: SceneDetectionMode,
         minClipDuration: Double = 30.0,
         cancelToken: SceneDetectionCancelToken,
@@ -138,15 +139,13 @@ struct SceneDetector {
                 let minDurStr = String(format: "%.2f", mode.minBlackDuration)
                 let vf = "setpts=PTS-STARTPTS,scale=320:-2,blackdetect=d=\(minDurStr):pic_th=0.95:pix_th=0.10"
 
-                var args: [String] = [
-                    "-hide_banner",
-                    "-fflags", "+genpts",
-                    "-f", "mpeg",
-                    "-i", "pipe:0",
-                    "-sn",
-                    "-dn",
-                    "-vf", vf
-                ]
+                var args: [String] = ["-hide_banner"]
+                if let filePath = sourceFilePath {
+                    args += ["-i", filePath]
+                } else {
+                    args += ["-fflags", "+genpts", "-f", "mpeg", "-i", "pipe:0"]
+                }
+                args += ["-sn", "-dn", "-vf", vf]
 
                 if mode.requireSilence {
                     args += ["-af", "asetpts=PTS-STARTPTS,silencedetect=noise=-35dB:d=0.4"]
@@ -160,20 +159,38 @@ struct SceneDetector {
                 process.executableURL = URL(fileURLWithPath: ffmpegPath)
                 process.arguments = args
 
-                let stdinPipe = Pipe()
+                let stdinPipe: Pipe? = (sourceFilePath == nil) ? Pipe() : nil
                 let stderrPipe = Pipe()
-                process.standardInput = stdinPipe
+                if let stdinPipe {
+                    process.standardInput = stdinPipe
+                } else {
+                    process.standardInput = FileHandle.nullDevice
+                }
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = stderrPipe
 
                 let stderrLock = NSLock()
                 var stderrText = ""
+                let isDirectFile = (sourceFilePath != nil)
+                let timeRegex = try? NSRegularExpression(pattern: #"time=(\d+):(\d+):(\d+(?:\.\d+)?)"#)
                 stderrPipe.fileHandleForReading.readabilityHandler = { handle in
                     let data = handle.availableData
                     guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
                     stderrLock.lock()
                     stderrText.append(chunk)
                     stderrLock.unlock()
+
+                    if isDirectFile, titleDurationSeconds > 0, let timeRegex {
+                        let ns = chunk as NSString
+                        let matches = timeRegex.matches(in: chunk, range: NSRange(location: 0, length: ns.length))
+                        if let last = matches.last, last.numberOfRanges >= 4,
+                           let h = Double(ns.substring(with: last.range(at: 1))),
+                           let m = Double(ns.substring(with: last.range(at: 2))),
+                           let s = Double(ns.substring(with: last.range(at: 3))) {
+                            let secs = h * 3600 + m * 60 + s
+                            onProgress(min(1.0, secs / titleDurationSeconds))
+                        }
+                    }
                 }
 
                 do {
@@ -186,32 +203,36 @@ struct SceneDetector {
 
                 cancelToken.attach(process: process)
 
-                let bridge = SceneStreamBridge(
-                    writeFD: stdinPipe.fileHandleForWriting.fileDescriptor,
-                    cancelToken: cancelToken,
-                    onProgress: onProgress
-                )
-                let unmanaged = Unmanaged.passUnretained(bridge).toOpaque()
-
-                let streamResult = dvdDevicePath.withCString { cPath in
-                    vobsmith_stream_title_chapters(
-                        cPath,
-                        Int32(titleIndex),
-                        0,
-                        0,
-                        { userData, data, len, sectorsDone, totalSectors -> Int32 in
-                            guard let userData, let data else { return 1 }
-                            let b = Unmanaged<SceneStreamBridge>.fromOpaque(userData).takeUnretainedValue()
-                            if b.cancelToken.isCancelled { return 1 }
-                            if !b.writeAll(data: data, len: len) { return 1 }
-                            b.reportProgress(sectorsDone: sectorsDone, totalSectors: totalSectors)
-                            return 0
-                        },
-                        unmanaged
+                var streamResult: Int32 = 0
+                if let stdinPipe {
+                    let bridge = SceneStreamBridge(
+                        writeFD: stdinPipe.fileHandleForWriting.fileDescriptor,
+                        cancelToken: cancelToken,
+                        onProgress: onProgress
                     )
+                    let unmanaged = Unmanaged.passUnretained(bridge).toOpaque()
+
+                    streamResult = dvdDevicePath.withCString { cPath in
+                        vobsmith_stream_title_chapters(
+                            cPath,
+                            Int32(titleIndex),
+                            0,
+                            0,
+                            { userData, data, len, sectorsDone, totalSectors -> Int32 in
+                                guard let userData, let data else { return 1 }
+                                let b = Unmanaged<SceneStreamBridge>.fromOpaque(userData).takeUnretainedValue()
+                                if b.cancelToken.isCancelled { return 1 }
+                                if !b.writeAll(data: data, len: len) { return 1 }
+                                b.reportProgress(sectorsDone: sectorsDone, totalSectors: totalSectors)
+                                return 0
+                            },
+                            unmanaged
+                        )
+                    }
+
+                    try? stdinPipe.fileHandleForWriting.close()
                 }
 
-                try? stdinPipe.fileHandleForWriting.close()
                 process.waitUntilExit()
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
 

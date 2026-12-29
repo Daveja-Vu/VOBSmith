@@ -14,6 +14,7 @@ private final class MergeSheetState: ObservableObject {
             let label = trimmed.isEmpty ? "Title \(t.index)" : trimmed
             return MergeSegment(
                 titleIndex: t.index,
+                sourceFilePath: t.sourceFilePath,
                 chapterName: label,
                 durationSeconds: t.durationSeconds,
                 effectiveDeinterlace: t.deinterlaceOverride ?? dvd.settings.deinterlaceMode,

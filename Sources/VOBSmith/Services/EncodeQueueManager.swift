@@ -337,7 +337,7 @@ final class EncodeQueueManager: ObservableObject {
         }
 
         let filteredSubtitleTracks = job.settings.subtitleLanguage.filterTracks(job.subtitleTracks)
-        if job.settings.subtitleMode == .ocrSRT && !filteredSubtitleTracks.isEmpty {
+        if job.sourceFilePath == nil && job.settings.subtitleMode == .ocrSRT && !filteredSubtitleTracks.isEmpty {
             let tempDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("VOBSmith-OCR-\(job.id.uuidString)", isDirectory: true)
             jobs[nextIdx].statusDetail = "Preparing subtitle OCR…"
@@ -408,10 +408,12 @@ final class EncodeQueueManager: ObservableObject {
         ocrSRTTracks: [GeneratedSRTTrack] = [],
         forcedCFRRate: String? = nil
     ) -> [String] {
+        let inputPath = job.sourceFilePath ?? job.dvdDevicePath
+        let titleArg = job.sourceFilePath != nil ? 1 : job.titleIndex
         var args: [String] = [
             "--no-dvdnav",
-            "-i", job.dvdDevicePath,
-            "-t", "\(job.titleIndex)",
+            "-i", inputPath,
+            "-t", "\(titleArg)",
             "-o", job.outputFilePath,
             "-f", job.settings.container.handBrakeFormat,
             "-e", job.settings.handBrakeVideoEncoder,
@@ -680,6 +682,7 @@ final class EncodeQueueManager: ObservableObject {
                     id: UUID(),
                     dvdName: job.dvdName,
                     dvdDevicePath: job.dvdDevicePath,
+                    sourceFilePath: seg.sourceFilePath,
                     titleIndex: seg.titleIndex,
                     titleDurationSeconds: seg.durationSeconds,
                     outputFilePath: rawSegURL.path,
@@ -691,7 +694,7 @@ final class EncodeQueueManager: ObservableObject {
                 )
 
                 var ocrTracks: [GeneratedSRTTrack] = []
-                if job.settings.subtitleMode == .ocrSRT {
+                if seg.sourceFilePath == nil && job.settings.subtitleMode == .ocrSRT {
                     let filtered = job.settings.subtitleLanguage.filterTracks(seg.subtitleTracks)
                     if !filtered.isEmpty {
                         let ocrDir = tempDir.appendingPathComponent("ocr_\(segIdx)", isDirectory: true)
@@ -1180,6 +1183,7 @@ final class EncodeQueueManager: ObservableObject {
                         id: UUID(),
                         dvdName: job.dvdName,
                         dvdDevicePath: job.dvdDevicePath,
+                        sourceFilePath: job.sourceFilePath,
                         titleIndex: job.titleIndex,
                         titleDurationSeconds: clip.durationSeconds,
                         outputFilePath: segURL.path,
@@ -1305,6 +1309,36 @@ final class EncodeQueueManager: ObservableObject {
     ) async -> Bool {
         let clipStart = max(0, clip.startSeconds)
         let clipEnd = max(clipStart + 1, clip.endSeconds)
+        let clipDur = max(1, clipEnd - clipStart)
+
+        // Direct seekable MKV source path (MakeMKV remuxes)
+        if let mkvPath = job.sourceFilePath {
+            var args: [String] = [
+                "-hide_banner",
+                "-y",
+                "-ss", String(format: "%.3f", clipStart),
+                "-i", mkvPath,
+                "-t", String(format: "%.3f", clipDur),
+                "-avoid_negative_ts", "make_zero",
+                "-map", "0:v",
+                "-map", "0:a?"
+            ]
+            if job.settings.remuxIncludeSubtitles {
+                args += ["-map", "0:s?"]
+            }
+            args += ["-c", "copy", "-f", "matroska", outputPath]
+            let (exitCode, reason) = await self.runSubprocessAsync(
+                executablePath: ffmpegPath,
+                arguments: args,
+                jobID: job.id,
+                segmentIndex: clipIndex,
+                segmentCount: clipCount,
+                logBuffer: logBuffer,
+                parseHandBrakeProgress: false
+            )
+            return exitCode == 0 && reason == .exit && !self.isJobCancelled(job.id)
+        }
+
         var startCh: Int32 = 0
         var endCh: Int32 = 0
         var coarseBaseStart: Double = 0
@@ -1339,7 +1373,6 @@ final class EncodeQueueManager: ObservableObject {
         guard infoStatus == 0 else { return false }
 
         let relStart = max(0, clipStart - coarseBaseStart)
-        let clipDur = max(1, clipEnd - clipStart)
 
         var args: [String] = [
             "-hide_banner",
@@ -1452,6 +1485,163 @@ final class EncodeQueueManager: ObservableObject {
         }
     }
 
+    private func runDirectMKVRemuxJob(ffmpegPath: String, mkvPath: String, job: QueueJob, tempDir: URL) {
+        var seekStart: Double? = nil
+        var durationLimit: Double? = nil
+        var targetDuration = max(1.0, job.titleDurationSeconds)
+
+        if job.hasCustomClipRange {
+            let s = max(0, job.clipStartSeconds ?? 0)
+            let e = max(s + 1, job.clipEndSeconds ?? job.titleDurationSeconds)
+            seekStart = s
+            durationLimit = e - s
+            targetDuration = max(1.0, e - s)
+        } else if (job.startChapter != nil || job.endChapter != nil), !job.chapters.isEmpty {
+            let maxCh = job.chapters.count
+            let sCh = max(1, min(job.startChapter ?? 1, maxCh))
+            let eCh = max(sCh, min(job.endChapter ?? maxCh, maxCh))
+            let startSec = job.chapters[sCh - 1].startTimeSeconds
+            let endChapter = job.chapters[eCh - 1]
+            let endSec = endChapter.startTimeSeconds + endChapter.durationSeconds
+            if sCh > 1 || eCh < maxCh {
+                seekStart = max(0, startSec)
+                let dur = max(1.0, endSec - startSec)
+                durationLimit = dur
+                targetDuration = dur
+            }
+        }
+
+        var ffmetaPath: String? = nil
+        if job.settings.preserveChapters && !job.hasCustomClipRange {
+            let metaText = Self.buildRemuxChaptersMetadata(
+                chapters: job.chapters,
+                startChapter: job.startChapter,
+                endChapter: job.endChapter
+            )
+            if let metaText {
+                let metaURL = tempDir.appendingPathComponent("chapters.ffmeta")
+                if (try? metaText.write(to: metaURL, atomically: true, encoding: .utf8)) != nil {
+                    ffmetaPath = metaURL.path
+                }
+            }
+        }
+
+        var args: [String] = ["-hide_banner", "-y"]
+        if let seekStart, seekStart > 0.01 {
+            args += ["-ss", String(format: "%.3f", seekStart)]
+        }
+        args += ["-i", mkvPath]
+        if let ffmetaPath {
+            args += ["-i", ffmetaPath, "-map_metadata", "1", "-map_chapters", "1"]
+        }
+        if let durationLimit {
+            args += ["-t", String(format: "%.3f", durationLimit)]
+        }
+        args += ["-avoid_negative_ts", "make_zero", "-map", "0:v", "-map", "0:a?"]
+        if job.settings.remuxIncludeSubtitles {
+            args += ["-map", "0:s?"]
+        }
+        args += ["-c", "copy", "-f", "matroska", job.outputFilePath]
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpegPath)
+        process.arguments = args
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+
+        let stderrPipe = Pipe()
+        process.standardError = stderrPipe
+        let logBuffer = ThreadSafeLogBuffer()
+        let timeRegex = try? NSRegularExpression(pattern: #"time=(\d+):(\d+):(\d+(?:\.\d+)?)"#)
+        let expectedDuration = targetDuration
+
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            let tail = logBuffer.append(text)
+            var parsedProgress: Double? = nil
+            if let timeRegex {
+                let ns = text as NSString
+                let matches = timeRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+                if let last = matches.last, last.numberOfRanges >= 4,
+                   let h = Double(ns.substring(with: last.range(at: 1))),
+                   let m = Double(ns.substring(with: last.range(at: 2))),
+                   let s = Double(ns.substring(with: last.range(at: 3))) {
+                    parsedProgress = min(0.99, (h * 3600 + m * 60 + s) / expectedDuration)
+                }
+            }
+            Task { @MainActor [weak self] in
+                guard let self, let idx = self.jobs.firstIndex(where: { $0.id == job.id }) else { return }
+                self.jobs[idx].logTail = tail
+                if let p = parsedProgress {
+                    self.jobs[idx].progress = p
+                    self.jobs[idx].statusDetail = "Remuxing MKV (\(Int((p * 100).rounded()))%)…"
+                }
+            }
+        }
+
+        self.activeProcess = process
+
+        do {
+            try process.run()
+        } catch {
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            try? FileManager.default.removeItem(at: tempDir)
+            self.activeProcess = nil
+            self.activeJobID = nil
+            if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
+                jobs[idx].status = .failed
+                jobs[idx].statusDetail = nil
+                jobs[idx].errorMessage = "Failed to launch ffmpeg: \(error.localizedDescription)"
+                jobs[idx].completedAt = Date()
+            }
+            batchFailedCount += 1
+            saveQueue()
+            updateDockBadge()
+            startNextIfNeeded()
+            return
+        }
+
+        let jobID = job.id
+        let outputPath = job.outputFilePath
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            process.waitUntilExit()
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            let exitCode = process.terminationStatus
+            try? FileManager.default.removeItem(at: tempDir)
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.activeProcess = nil
+                self.activeJobID = nil
+
+                if let idx = self.jobs.firstIndex(where: { $0.id == jobID }) {
+                    self.jobs[idx].statusDetail = nil
+                    if self.jobs[idx].status == .cancelled {
+                        try? FileManager.default.removeItem(atPath: outputPath)
+                    } else if exitCode == 0 {
+                        self.jobs[idx].status = .completed
+                        self.jobs[idx].progress = 1.0
+                        self.batchCompletedCount += 1
+                    } else {
+                        self.jobs[idx].status = .failed
+                        self.jobs[idx].errorMessage = "ffmpeg remux failed (exit code \(exitCode))."
+                        self.batchFailedCount += 1
+                        try? FileManager.default.removeItem(atPath: outputPath)
+                    }
+                    self.jobs[idx].completedAt = Date()
+                    self.jobs[idx].currentFPS = 0
+                    self.jobs[idx].etaSeconds = 0
+                }
+
+                self.saveQueue()
+                self.updateDockBadge()
+                self.startNextIfNeeded()
+            }
+        }
+    }
+
     // MARK: - Lossless Remux Execution
 
     private func runRemuxJob(job: QueueJob) {
@@ -1477,6 +1667,12 @@ final class EncodeQueueManager: ObservableObject {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("VOBSmith-Remux-\(job.id.uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        // Direct MKV remux path (MakeMKV MPEG-2 remuxes — fast seekable -c copy)
+        if let mkvPath = job.sourceFilePath {
+            runDirectMKVRemuxJob(ffmpegPath: ffmpegPath, mkvPath: mkvPath, job: job, tempDir: tempDir)
+            return
+        }
 
         var startCh = Int32(job.startChapter ?? 0)
         var endCh = Int32(job.endChapter ?? 0)
