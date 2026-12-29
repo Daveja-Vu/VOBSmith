@@ -201,7 +201,16 @@ int vobsmith_get_remux_info(
         if (a_count > 8) a_count = 8;
         out_info->audio_count = a_count;
         for (int i = 0; i < a_count; i++) {
-            decode_lang_code(ctx.vts->vtsi_mat->vts_audio_attr[i].lang_code, out_info->audio_langs[i]);
+            audio_attr_t attr = ctx.vts->vtsi_mat->vts_audio_attr[i];
+            decode_lang_code(attr.lang_code, out_info->audio_langs[i]);
+            if (attr.audio_format == 4) { /* DVD LPCM */
+                out_info->audio_is_lpcm[i] = 1;
+                switch (attr.quantization) {
+                    case 1:  out_info->audio_bit_depth[i] = 20; break;
+                    case 2:  out_info->audio_bit_depth[i] = 24; break;
+                    default: out_info->audio_bit_depth[i] = 16; break;
+                }
+            }
         }
 
         int s_count = ctx.vts->vtsi_mat->nr_of_vts_subp_streams;

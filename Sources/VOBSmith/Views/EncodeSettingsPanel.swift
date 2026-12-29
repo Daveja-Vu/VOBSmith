@@ -174,25 +174,85 @@ struct EncodeSettingsPanel: View {
                 }
             }
 
+            if appState.sceneDetectionTitleID == t.id {
+                LabeledContent("Scene Detection") {
+                    HStack(spacing: 8) {
+                        ProgressView(value: appState.sceneDetectionProgress)
+                            .progressViewStyle(.linear)
+                            .frame(width: 110)
+                        Text("\(Int((appState.sceneDetectionProgress * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button("Cancel") {
+                            appState.cancelSceneDetection()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            } else {
+                LabeledContent("Scene Detection") {
+                    Menu {
+                        Section("Split at fades to black / black frame gaps") {
+                            Button("Black Frames (≥ 0.25s)") {
+                                appState.startSceneDetection(for: t, in: dvd, mode: .blackFrames(minDuration: 0.25))
+                            }
+                            Button("Black Frames (≥ 0.5s)") {
+                                appState.startSceneDetection(for: t, in: dvd, mode: .blackFrames(minDuration: 0.5))
+                            }
+                            Button("Black Frames (≥ 1.0s)") {
+                                appState.startSceneDetection(for: t, in: dvd, mode: .blackFrames(minDuration: 1.0))
+                            }
+                            Button("Black Frames (≥ 2.0s)") {
+                                appState.startSceneDetection(for: t, in: dvd, mode: .blackFrames(minDuration: 2.0))
+                            }
+                        }
+                        Section("Require overlapping audio silence") {
+                            Button("Black Frames + Audio Silence (≥ 0.25s)") {
+                                appState.startSceneDetection(for: t, in: dvd, mode: .blackFramesAndSilence(minDuration: 0.25))
+                            }
+                            Button("Black Frames + Audio Silence (≥ 0.5s)") {
+                                appState.startSceneDetection(for: t, in: dvd, mode: .blackFramesAndSilence(minDuration: 0.5))
+                            }
+                        }
+                    } label: {
+                        Label("Detect Scenes…", systemImage: "wand.and.stars")
+                            .font(.callout)
+                            .padding(.vertical, 2)
+                            .padding(.horizontal, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(dvd.isScanning || appState.sceneDetectionTitleID != nil)
+                    .help("Scan for fades to black / black frame gaps via ffmpeg and create editable clips")
+                }
+            }
+
             if t.hasAnyClips {
                 if t.hasCustomClipRange {
-                    LabeledContent("Active Clip") {
+                    let isEditingExisting = appState.editingClipID != nil
+                    LabeledContent(isEditingExisting ? "Editing Clip" : "Active Clip") {
                         HStack(spacing: 8) {
                             Text("\(DVDChapter.formatTime(t.effectiveClipStart)) – \(DVDChapter.formatTime(t.effectiveClipEnd)) (\(DVDChapter.formatTime(t.effectiveClipDuration)))")
                                 .font(.callout.monospacedDigit())
                                 .foregroundStyle(.orange)
-                            Button("Add Clip") {
-                                let start = t.effectiveClipStart
-                                let end = t.effectiveClipEnd
-                                guard end > start + 0.25 else { return }
-                                title.wrappedValue.savedClips.append(ClipRange(startSeconds: start, endSeconds: end))
-                                title.wrappedValue.clipStartSeconds = nil
-                                title.wrappedValue.clipEndSeconds = nil
+                            Button(isEditingExisting ? "Update Clip" : "Add Clip") {
+                                if isEditingExisting {
+                                    appState.commitEditingClip(in: t.id, dvdID: dvd.id)
+                                } else {
+                                    let start = t.effectiveClipStart
+                                    let end = t.effectiveClipEnd
+                                    guard end > start + 0.25 else { return }
+                                    let nextColor = (title.wrappedValue.savedClips.map(\.colorIndex).max() ?? -1) + 1
+                                    title.wrappedValue.savedClips.append(ClipRange(startSeconds: start, endSeconds: end, colorIndex: nextColor))
+                                    title.wrappedValue.savedClips.sort { $0.startSeconds < $1.startSeconds }
+                                    title.wrappedValue.clipStartSeconds = nil
+                                    title.wrappedValue.clipEndSeconds = nil
+                                }
                             }
                             .controlSize(.small)
-                            Button("Clear") {
-                                title.wrappedValue.clipStartSeconds = nil
-                                title.wrappedValue.clipEndSeconds = nil
+                            Button(isEditingExisting ? "Cancel" : "Clear") {
+                                appState.cancelEditingClip(in: t.id, dvdID: dvd.id)
                             }
                             .controlSize(.small)
                         }
@@ -208,51 +268,54 @@ struct EncodeSettingsPanel: View {
                             Spacer()
                             Button("Clear All Clips") {
                                 title.wrappedValue.savedClips.removeAll()
+                                if appState.editingClipID != nil {
+                                    appState.cancelEditingClip(in: t.id, dvdID: dvd.id)
+                                }
                             }
                             .buttonStyle(.borderless)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         }
 
+                        Text("Click timestamp to jump • Pencil: edit In/Out • Link: merge with next")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+
                         ForEach(Array(t.savedClips.enumerated()), id: \.element.id) { idx, clip in
-                            HStack(spacing: 8) {
-                                Button {
-                                    appState.player.seek(to: clip.startSeconds)
-                                } label: {
-                                    Text("\(DVDChapter.formatTime(clip.startSeconds))–\(DVDChapter.formatTime(clip.endSeconds))")
-                                        .font(.caption.monospacedDigit().weight(.medium))
-                                        .foregroundStyle(.cyan)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Jump preview to clip start")
-
-                                DebouncedTextField(
-                                    commitKey: "clipName-\(clip.id.uuidString)",
-                                    label: "Clip Name",
-                                    itemID: clip.id,
-                                    prompt: String(format: "%@ - Clip %02d", t.effectiveOutputBaseName(dvdName: dvd.displayName), idx + 1),
-                                    committedText: Binding<String>(
-                                        get: {
-                                            title.wrappedValue.savedClips.first(where: { $0.id == clip.id })?.customName ?? ""
-                                        },
-                                        set: { newVal in
-                                            if let cIdx = title.wrappedValue.savedClips.firstIndex(where: { $0.id == clip.id }) {
-                                                title.wrappedValue.savedClips[cIdx].customName = newVal
-                                            }
+                            SavedClipRow(
+                                clip: clip,
+                                index: idx,
+                                isLast: idx + 1 >= t.savedClips.count,
+                                isBeingEdited: appState.editingClipID == clip.id,
+                                player: appState.player,
+                                prompt: String(format: "%@ - Clip %02d", t.effectiveOutputBaseName(dvdName: dvd.displayName), idx + 1),
+                                nameBinding: Binding<String>(
+                                    get: {
+                                        title.wrappedValue.savedClips.first(where: { $0.id == clip.id })?.customName ?? ""
+                                    },
+                                    set: { newVal in
+                                        if let cIdx = title.wrappedValue.savedClips.firstIndex(where: { $0.id == clip.id }) {
+                                            title.wrappedValue.savedClips[cIdx].customName = newVal
                                         }
-                                    )
-                                )
-                                .labelsHidden()
-
-                                Button(role: .destructive) {
+                                    }
+                                ),
+                                onToggleEdit: {
+                                    if appState.editingClipID == clip.id {
+                                        appState.cancelEditingClip(in: t.id, dvdID: dvd.id)
+                                    } else {
+                                        appState.beginEditingClip(clip, in: t.id, dvdID: dvd.id)
+                                    }
+                                },
+                                onMergeWithNext: {
+                                    appState.mergeClipWithNext(clipID: clip.id, in: t.id, dvdID: dvd.id)
+                                },
+                                onDelete: {
+                                    if appState.editingClipID == clip.id {
+                                        appState.cancelEditingClip(in: t.id, dvdID: dvd.id)
+                                    }
                                     title.wrappedValue.savedClips.removeAll { $0.id == clip.id }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.caption)
                                 }
-                                .buttonStyle(.borderless)
-                                .help("Remove clip")
-                            }
+                            )
                         }
                     }
                 }
@@ -681,5 +744,93 @@ struct EncodeSettingsPanel: View {
                 .font(.headline)
                 .foregroundStyle(.primary)
         }
+    }
+}
+
+private struct SavedClipRow: View {
+    let clip: ClipRange
+    let index: Int
+    let isLast: Bool
+    let isBeingEdited: Bool
+    @ObservedObject var player: MPVPlayerController
+    let prompt: String
+    let nameBinding: Binding<String>
+    let onToggleEdit: () -> Void
+    let onMergeWithNext: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        let clipColor: Color = isBeingEdited ? .orange : ClipColorPalette.color(at: clip.colorIndex)
+        let isPlayingHere = player.isLoaded && player.currentTime >= clip.startSeconds && player.currentTime <= clip.endSeconds
+
+        HStack(spacing: 6) {
+            if isPlayingHere {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 8))
+                    .foregroundStyle(clipColor)
+                    .frame(width: 9)
+            } else {
+                Circle()
+                    .fill(clipColor)
+                    .frame(width: 7, height: 7)
+                    .frame(width: 9)
+            }
+
+            Button {
+                player.seek(to: clip.startSeconds)
+            } label: {
+                Text("\(DVDChapter.formatTime(clip.startSeconds))–\(DVDChapter.formatTime(clip.endSeconds))")
+                    .font(.caption.monospacedDigit().weight(isPlayingHere ? .bold : .medium))
+                    .foregroundStyle(clipColor)
+            }
+            .buttonStyle(.plain)
+            .help("Jump preview to clip start")
+
+            DebouncedTextField(
+                commitKey: "clipName-\(clip.id.uuidString)",
+                label: "Clip Name",
+                itemID: clip.id,
+                prompt: prompt,
+                committedText: nameBinding
+            )
+            .labelsHidden()
+
+            Button(action: onToggleEdit) {
+                Image(systemName: isBeingEdited ? "pencil.circle.fill" : "pencil")
+                    .font(.caption)
+                    .foregroundStyle(isBeingEdited ? .orange : .secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(isBeingEdited ? "Cancel editing this clip" : "Adjust this clip's In/Out points on the timeline")
+
+            if !isLast {
+                Button(action: onMergeWithNext) {
+                    Image(systemName: "link")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help("Merge with next clip (fixes a false-positive split)")
+            }
+
+            Button(role: .destructive, action: onDelete) {
+                Image(systemName: "trash")
+                    .font(.caption)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Remove clip")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isPlayingHere ? clipColor.opacity(0.14) : Color.clear)
+        )
     }
 }

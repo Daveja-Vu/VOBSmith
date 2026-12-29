@@ -105,17 +105,29 @@ struct ClipRange: Identifiable, Hashable, Codable, Sendable {
     var startSeconds: Double
     var endSeconds: Double
     var customName: String
+    var colorIndex: Int
 
     init(
         id: UUID = UUID(),
         startSeconds: Double,
         endSeconds: Double,
-        customName: String = ""
+        customName: String = "",
+        colorIndex: Int = 0
     ) {
         self.id = id
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
         self.customName = customName
+        self.colorIndex = colorIndex
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        startSeconds = try c.decode(Double.self, forKey: .startSeconds)
+        endSeconds = try c.decode(Double.self, forKey: .endSeconds)
+        customName = try c.decodeIfPresent(String.self, forKey: .customName) ?? ""
+        colorIndex = try c.decodeIfPresent(Int.self, forKey: .colorIndex) ?? abs(id.hashValue)
     }
 
     var durationSeconds: Double {

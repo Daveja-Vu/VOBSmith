@@ -34,6 +34,13 @@ struct AppSettingsView: View {
 
                 Toggle("Hide Exact Duplicates", isOn: $appState.hideExactDuplicates)
                 Toggle("Hide Clips of Larger Titles", isOn: $appState.hideClips)
+
+                Stepper(
+                    "Min Auto-Detected Clip Length: \(Int(appState.minDetectedClipSeconds))s",
+                    value: $appState.minDetectedClipSeconds,
+                    in: 5...300,
+                    step: 5
+                )
             }
 
             Section("Video Defaults") {
@@ -231,6 +238,9 @@ struct AppSettingsView: View {
             appState.saveTitleListPreferences()
         }
         .onChange(of: appState.hideClips) { _, _ in
+            appState.saveTitleListPreferences()
+        }
+        .onChange(of: appState.minDetectedClipSeconds) { _, _ in
             appState.saveTitleListPreferences()
         }
     }

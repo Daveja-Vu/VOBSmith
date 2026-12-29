@@ -1358,7 +1358,7 @@ final class EncodeQueueManager: ObservableObject {
         if job.settings.remuxIncludeSubtitles {
             args += ["-map", "0:s?"]
         }
-        args += ["-c", "copy"]
+        args += Self.remuxCodecArguments(from: remuxInfo, includeSubtitles: job.settings.remuxIncludeSubtitles)
 
         let audioLangs = Self.extractLangCodes(fromAudio: remuxInfo)
         for (i, iso3) in audioLangs.enumerated() where !iso3.isEmpty {
@@ -1583,7 +1583,7 @@ final class EncodeQueueManager: ObservableObject {
             args += ["-map", "0:s?"]
         }
 
-        args += ["-c", "copy"]
+        args += Self.remuxCodecArguments(from: remuxInfo, includeSubtitles: job.settings.remuxIncludeSubtitles)
 
         // Attach audio language tags from IFO.
         let audioLangs = Self.extractLangCodes(fromAudio: remuxInfo)
@@ -1779,6 +1779,27 @@ final class EncodeQueueManager: ObservableObject {
         case "th": return "tha"
         default: return ""
         }
+    }
+
+    nonisolated private static func remuxCodecArguments(from info: vobsmith_remux_info_t, includeSubtitles: Bool) -> [String] {
+        var args: [String] = ["-c:v", "copy", "-c:a", "copy"]
+        if includeSubtitles {
+            args += ["-c:s", "copy"]
+        }
+        let count = Int(min(max(0, info.audio_count), 8))
+        let isLPCM: [Int32] = withUnsafeBytes(of: info.audio_is_lpcm) { raw in
+            let ptr = raw.bindMemory(to: Int32.self)
+            return (0..<count).map { ptr[$0] }
+        }
+        let bitDepths: [Int32] = withUnsafeBytes(of: info.audio_bit_depth) { raw in
+            let ptr = raw.bindMemory(to: Int32.self)
+            return (0..<count).map { ptr[$0] }
+        }
+        for i in 0..<count where isLPCM[i] != 0 {
+            let pcmCodec = bitDepths[i] >= 20 ? "pcm_s24le" : "pcm_s16le"
+            args += ["-c:a:\(i)", pcmCodec]
+        }
+        return args
     }
 
     nonisolated private static func extractLangCodes(fromAudio info: vobsmith_remux_info_t) -> [String] {

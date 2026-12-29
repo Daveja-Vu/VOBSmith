@@ -1,5 +1,23 @@
 import SwiftUI
 
+enum ClipColorPalette {
+    /// High-contrast colors for saved clips (orange is reserved for the active/editing draft).
+    static let colors: [Color] = [
+        .cyan,
+        .mint,
+        .purple,
+        .pink,
+        .blue,
+        .green,
+        .indigo,
+        .yellow
+    ]
+
+    static func color(at index: Int) -> Color {
+        colors[abs(index) % colors.count]
+    }
+}
+
 @MainActor
 private final class PreviewScrubState: ObservableObject {
     @Published var isScrubbing = false
@@ -11,6 +29,8 @@ struct TitlePreviewPanel: View {
     let dvd: DVDSource
     let selectedTitle: DVDTitle?
     var isFullScreen: Bool = false
+    var videoHeight: CGFloat = 320
+    var editingClipID: UUID? = nil
     var onToggleFullScreen: (() -> Void)? = nil
     var onSetClipIn: ((Double) -> Void)? = nil
     var onSetClipOut: ((Double) -> Void)? = nil
@@ -100,9 +120,9 @@ struct TitlePreviewPanel: View {
                 }
             }
             .frame(
-                minHeight: isFullScreen ? 0 : 260,
-                idealHeight: isFullScreen ? nil : 320,
-                maxHeight: isFullScreen ? .infinity : 360
+                minHeight: isFullScreen ? 0 : videoHeight,
+                idealHeight: isFullScreen ? nil : videoHeight,
+                maxHeight: isFullScreen ? .infinity : videoHeight
             )
             .frame(maxWidth: .infinity)
             .overlay(
@@ -151,8 +171,11 @@ struct TitlePreviewPanel: View {
                             let usableWidth = max(1, geo.size.width - inset * 2)
 
                             ZStack(alignment: .leading) {
-                                // Saved clips in cyan
-                                ForEach(title.savedClips) { clip in
+                                // Saved clips in stable per-clip colors (skip the clip currently being edited in orange)
+                                let playhead = scrubState.isScrubbing ? scrubState.scrubValue : player.currentTime
+                                ForEach(title.savedClips.filter { $0.id != editingClipID }) { clip in
+                                    let clipColor = ClipColorPalette.color(at: clip.colorIndex)
+                                    let isActiveAtPlayhead = playhead >= clip.startSeconds && playhead <= clip.endSeconds
                                     let sFrac = max(0, min(1, clip.startSeconds / totalDur))
                                     let eFrac = max(sFrac, min(1, clip.endSeconds / totalDur))
                                     let sX = inset + usableWidth * sFrac
@@ -160,19 +183,23 @@ struct TitlePreviewPanel: View {
                                     let w = max(4, eX - sX)
 
                                     Capsule()
-                                        .fill(Color.cyan.opacity(0.75))
-                                        .frame(width: w, height: 5)
+                                        .fill(clipColor.opacity(isActiveAtPlayhead ? 1.0 : 0.65))
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(Color.white.opacity(isActiveAtPlayhead ? 0.9 : 0), lineWidth: 1.2)
+                                        )
+                                        .frame(width: w, height: isActiveAtPlayhead ? 8 : 5)
                                         .offset(x: sX)
 
                                     RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.cyan)
-                                        .frame(width: 2, height: 11)
-                                        .offset(x: sX - 1)
+                                        .fill(clipColor)
+                                        .frame(width: isActiveAtPlayhead ? 2.5 : 2, height: isActiveAtPlayhead ? 15 : 11)
+                                        .offset(x: sX - (isActiveAtPlayhead ? 1.25 : 1))
 
                                     RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.cyan)
-                                        .frame(width: 2, height: 11)
-                                        .offset(x: eX - 1)
+                                        .fill(clipColor)
+                                        .frame(width: isActiveAtPlayhead ? 2.5 : 2, height: isActiveAtPlayhead ? 15 : 11)
+                                        .offset(x: eX - (isActiveAtPlayhead ? 1.25 : 1))
                                 }
 
                                 // Active In/Out draft range on top in orange
@@ -303,11 +330,11 @@ struct TitlePreviewPanel: View {
                     Button {
                         onAddClip?()
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: editingClipID != nil ? "checkmark" : "plus")
                     }
                     .disabled(!(selectedTitle?.hasCustomClipRange ?? false))
                     .keyboardShortcut("k", modifiers: .command)
-                    .help("Save current In/Out range as a clip and mark another (⌘K)")
+                    .help(editingClipID != nil ? "Update edited clip (⌘K)" : "Save current In/Out range as a clip and mark another (⌘K)")
 
                     Button {
                         onClearClip?()

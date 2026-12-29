@@ -13,6 +13,7 @@ final class AppState: ObservableObject {
     @Published var sidebarSelection: SidebarSelection?
     @Published var selectedTitleID: UUID?
     @Published var minDurationFilterSeconds: Double = 15.0
+    @Published var minDetectedClipSeconds: Double = 30.0
     @Published var hideShortTitles: Bool = true
     @Published var hideExactDuplicates: Bool = true
     @Published var hideClips: Bool = false
@@ -24,6 +25,9 @@ final class AppState: ObservableObject {
     @Published var mergeSessionID: UUID = UUID()
     @Published var mergeSessionDVDID: UUID?
     @Published var mergeSessionTitles: [DVDTitle] = []
+    @Published var sceneDetectionTitleID: UUID?
+    @Published var sceneDetectionProgress: Double = 0
+    @Published var editingClipID: UUID?
 
     let player = MPVPlayerController()
     let queueManager = EncodeQueueManager()
@@ -32,6 +36,7 @@ final class AppState: ObservableObject {
     private let customPresetsKey = "VOBSmith.CustomEncodePresets"
     private let titleSortOrderKey = "VOBSmith.DefaultTitleSortOrder"
     private let minDurationKey = "VOBSmith.MinDurationFilterSeconds"
+    private let minDetectedClipKey = "VOBSmith.MinDetectedClipSeconds"
     private let hideShortTitlesKey = "VOBSmith.HideShortTitles"
     private let hideDuplicatesKey = "VOBSmith.HideExactDuplicates"
     private let hideClipsKey = "VOBSmith.HideClips"
@@ -39,6 +44,7 @@ final class AppState: ObservableObject {
     private var didEnterNativeFullScreen = false
     private var escapeKeyMonitor: Any?
     private var bannerDismissTask: Task<Void, Never>?
+    private var sceneDetectionCancelToken: SceneDetectionCancelToken?
     /// Flushes any debounced text field edits (Output Name, Subfolder Name) into `sources` before queueing/merging.
     var pendingTextFieldCommits: [String: () -> Void] = [:]
 
@@ -69,6 +75,9 @@ final class AppState: ObservableObject {
         if defaults.object(forKey: minDurationKey) != nil {
             self.minDurationFilterSeconds = max(0, defaults.double(forKey: minDurationKey))
         }
+        if defaults.object(forKey: minDetectedClipKey) != nil {
+            self.minDetectedClipSeconds = max(1, defaults.double(forKey: minDetectedClipKey))
+        }
         if defaults.object(forKey: hideShortTitlesKey) != nil {
             self.hideShortTitles = defaults.bool(forKey: hideShortTitlesKey)
         }
@@ -84,6 +93,7 @@ final class AppState: ObservableObject {
         let defaults = UserDefaults.standard
         defaults.set(titleSortOrder.rawValue, forKey: titleSortOrderKey)
         defaults.set(minDurationFilterSeconds, forKey: minDurationKey)
+        defaults.set(minDetectedClipSeconds, forKey: minDetectedClipKey)
         defaults.set(hideShortTitles, forKey: hideShortTitlesKey)
         defaults.set(hideExactDuplicates, forKey: hideDuplicatesKey)
         defaults.set(hideClips, forKey: hideClipsKey)
@@ -450,6 +460,7 @@ final class AppState: ObservableObject {
 
     func selectTitleForPreview(_ title: DVDTitle, in dvd: DVDSource, autoPlay: Bool? = nil) {
         if selectedTitleID != title.id {
+            editingClipID = nil
             selectedTitleID = title.id
         }
         let previewKey = "\(dvd.dvdDevicePath)#\(title.index)"
@@ -464,6 +475,138 @@ final class AppState: ObservableObject {
             titleLabel: "\(dvd.displayName) — Title \(title.index)",
             autoPlay: shouldPlay
         )
+    }
+
+    // MARK: - Scene Detection & Clip Editing
+
+    func startSceneDetection(for title: DVDTitle, in dvd: DVDSource, mode: SceneDetectionMode) {
+        cancelSceneDetection()
+
+        let token = SceneDetectionCancelToken()
+        sceneDetectionCancelToken = token
+        sceneDetectionTitleID = title.id
+        sceneDetectionProgress = 0
+
+        let dvdID = dvd.id
+        let titleID = title.id
+        let titleIndex = title.index
+        let dvdPath = dvd.dvdDevicePath
+        let duration = title.durationSeconds
+        let minClipDur = minDetectedClipSeconds
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let clips = try await SceneDetector.detectScenes(
+                    dvdDevicePath: dvdPath,
+                    titleIndex: titleIndex,
+                    titleDurationSeconds: duration,
+                    mode: mode,
+                    minClipDuration: minClipDur,
+                    cancelToken: token,
+                    onProgress: { [weak self] frac in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.sceneDetectionTitleID == titleID else { return }
+                            self.sceneDetectionProgress = frac
+                        }
+                    }
+                )
+
+                guard self.sceneDetectionTitleID == titleID else { return }
+                self.sceneDetectionTitleID = nil
+                self.sceneDetectionCancelToken = nil
+                self.sceneDetectionProgress = 0
+
+                if clips.count <= 1 {
+                    self.showStatusBanner("No black-frame scene breaks found in Title \(titleIndex).")
+                    return
+                }
+
+                if let dIdx = self.sources.firstIndex(where: { $0.id == dvdID }),
+                   let tIdx = self.sources[dIdx].titles.firstIndex(where: { $0.id == titleID }) {
+                    self.sources[dIdx].titles[tIdx].savedClips = clips
+                    self.sources[dIdx].titles[tIdx].clipStartSeconds = nil
+                    self.sources[dIdx].titles[tIdx].clipEndSeconds = nil
+                    self.editingClipID = nil
+                    self.showStatusBanner("Detected \(clips.count) scenes in Title \(titleIndex).")
+                }
+            } catch SceneDetectionError.cancelled {
+                if self.sceneDetectionTitleID == titleID {
+                    self.sceneDetectionTitleID = nil
+                    self.sceneDetectionCancelToken = nil
+                    self.sceneDetectionProgress = 0
+                }
+            } catch {
+                if self.sceneDetectionTitleID == titleID {
+                    self.sceneDetectionTitleID = nil
+                    self.sceneDetectionCancelToken = nil
+                    self.sceneDetectionProgress = 0
+                }
+                self.showStatusBanner(error.localizedDescription)
+            }
+        }
+    }
+
+    func cancelSceneDetection() {
+        sceneDetectionCancelToken?.cancel()
+        sceneDetectionCancelToken = nil
+        sceneDetectionTitleID = nil
+        sceneDetectionProgress = 0
+    }
+
+    func beginEditingClip(_ clip: ClipRange, in titleID: UUID, dvdID: UUID) {
+        guard let dIdx = sources.firstIndex(where: { $0.id == dvdID }),
+              let tIdx = sources[dIdx].titles.firstIndex(where: { $0.id == titleID }) else { return }
+        editingClipID = clip.id
+        sources[dIdx].titles[tIdx].clipStartSeconds = clip.startSeconds
+        sources[dIdx].titles[tIdx].clipEndSeconds = clip.endSeconds
+        player.seek(to: clip.startSeconds)
+    }
+
+    func commitEditingClip(in titleID: UUID, dvdID: UUID) {
+        guard let editID = editingClipID,
+              let dIdx = sources.firstIndex(where: { $0.id == dvdID }),
+              let tIdx = sources[dIdx].titles.firstIndex(where: { $0.id == titleID }) else { return }
+
+        let start = sources[dIdx].titles[tIdx].effectiveClipStart
+        let end = sources[dIdx].titles[tIdx].effectiveClipEnd
+        if end > start + 0.25,
+           let cIdx = sources[dIdx].titles[tIdx].savedClips.firstIndex(where: { $0.id == editID }) {
+            sources[dIdx].titles[tIdx].savedClips[cIdx].startSeconds = start
+            sources[dIdx].titles[tIdx].savedClips[cIdx].endSeconds = end
+            sources[dIdx].titles[tIdx].savedClips.sort { $0.startSeconds < $1.startSeconds }
+        }
+        sources[dIdx].titles[tIdx].clipStartSeconds = nil
+        sources[dIdx].titles[tIdx].clipEndSeconds = nil
+        editingClipID = nil
+    }
+
+    func cancelEditingClip(in titleID: UUID, dvdID: UUID) {
+        if let dIdx = sources.firstIndex(where: { $0.id == dvdID }),
+           let tIdx = sources[dIdx].titles.firstIndex(where: { $0.id == titleID }) {
+            sources[dIdx].titles[tIdx].clipStartSeconds = nil
+            sources[dIdx].titles[tIdx].clipEndSeconds = nil
+        }
+        editingClipID = nil
+    }
+
+    func mergeClipWithNext(clipID: UUID, in titleID: UUID, dvdID: UUID) {
+        guard let dIdx = sources.firstIndex(where: { $0.id == dvdID }),
+              let tIdx = sources[dIdx].titles.firstIndex(where: { $0.id == titleID }),
+              let cIdx = sources[dIdx].titles[tIdx].savedClips.firstIndex(where: { $0.id == clipID }),
+              cIdx + 1 < sources[dIdx].titles[tIdx].savedClips.count else { return }
+
+        let nextClip = sources[dIdx].titles[tIdx].savedClips[cIdx + 1]
+        sources[dIdx].titles[tIdx].savedClips[cIdx].endSeconds = max(
+            sources[dIdx].titles[tIdx].savedClips[cIdx].endSeconds,
+            nextClip.endSeconds
+        )
+        sources[dIdx].titles[tIdx].savedClips.remove(at: cIdx + 1)
+        if editingClipID == nextClip.id || editingClipID == clipID {
+            editingClipID = nil
+            sources[dIdx].titles[tIdx].clipStartSeconds = nil
+            sources[dIdx].titles[tIdx].clipEndSeconds = nil
+        }
     }
 
     func prepareMergeSession(for dvd: DVDSource, titles: [DVDTitle]) {
@@ -559,6 +702,9 @@ final class AppState: ObservableObject {
 
     func enqueueSingleTitle(_ title: DVDTitle, for dvdID: UUID) {
         flushPendingTextFieldEdits()
+        if editingClipID != nil {
+            commitEditingClip(in: title.id, dvdID: dvdID)
+        }
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let latestTitle = dvd.titles.first(where: { $0.id == title.id }) ?? title
         enqueueTitles([latestTitle], for: dvd)
@@ -566,6 +712,9 @@ final class AppState: ObservableObject {
 
     func enqueueSelectedTitles(for dvdID: UUID) {
         flushPendingTextFieldEdits()
+        if editingClipID != nil, let selID = selectedTitleID {
+            commitEditingClip(in: selID, dvdID: dvdID)
+        }
         guard let dvd = sources.first(where: { $0.id == dvdID }) else { return }
         let selected = visibleTitles(for: dvd).filter { $0.isSelected }
         guard !selected.isEmpty else {

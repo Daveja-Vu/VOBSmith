@@ -83,6 +83,8 @@ typedef struct {
     uint64_t total_sectors;
     int audio_count;
     char audio_langs[8][4];
+    int audio_is_lpcm[8];     /* 1 if DVD LPCM (audio_format == 4), 0 otherwise */
+    int audio_bit_depth[8];   /* 16, 20, or 24 for LPCM tracks */
     int subtitle_count;
     char subtitle_langs[32][4];
     uint32_t palette[16]; /* 0x00RRGGBB converted from PGC YCbCr palette */

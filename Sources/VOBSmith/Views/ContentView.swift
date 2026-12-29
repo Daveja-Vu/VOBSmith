@@ -273,6 +273,8 @@ struct ContentView: View {
 private final class DVDWorkspaceLayoutState: ObservableObject {
     @Published var titleListWidth: CGFloat = 330
     var dragStartWidth: CGFloat?
+    @Published var videoHeight: CGFloat = 320
+    var dragStartHeight: CGFloat?
 }
 
 struct DVDWorkspaceView: View {
@@ -344,6 +346,8 @@ struct DVDWorkspaceView: View {
                     dvd: dvd,
                     selectedTitle: appState.selectedTitle,
                     isFullScreen: appState.isPlayerFullScreen,
+                    videoHeight: layoutState.videoHeight,
+                    editingClipID: appState.editingClipID,
                     onToggleFullScreen: {
                         appState.togglePlayerFullScreen()
                     },
@@ -369,23 +373,54 @@ struct DVDWorkspaceView: View {
                         guard let selID = appState.selectedTitleID,
                               let idx = dvd.titles.firstIndex(where: { $0.id == selID }),
                               dvd.titles[idx].hasCustomClipRange else { return }
+                        if appState.editingClipID != nil {
+                            appState.commitEditingClip(in: selID, dvdID: dvd.id)
+                            return
+                        }
                         let start = dvd.titles[idx].effectiveClipStart
                         let end = dvd.titles[idx].effectiveClipEnd
                         guard end > start + 0.25 else { return }
-                        dvd.titles[idx].savedClips.append(ClipRange(startSeconds: start, endSeconds: end))
+                        let nextColor = (dvd.titles[idx].savedClips.map(\.colorIndex).max() ?? -1) + 1
+                        dvd.titles[idx].savedClips.append(ClipRange(startSeconds: start, endSeconds: end, colorIndex: nextColor))
+                        dvd.titles[idx].savedClips.sort { $0.startSeconds < $1.startSeconds }
                         dvd.titles[idx].clipStartSeconds = nil
                         dvd.titles[idx].clipEndSeconds = nil
                     },
                     onClearClip: {
-                        guard let selID = appState.selectedTitleID,
-                              let idx = dvd.titles.firstIndex(where: { $0.id == selID }) else { return }
-                        dvd.titles[idx].clipStartSeconds = nil
-                        dvd.titles[idx].clipEndSeconds = nil
+                        guard let selID = appState.selectedTitleID else { return }
+                        appState.cancelEditingClip(in: selID, dvdID: dvd.id)
                     }
                 )
 
                 if !appState.isPlayerFullScreen {
-                    Divider()
+                    // Draggable horizontal divider to resize the video preview height smoothly
+                    ZStack {
+                        Divider()
+                        Color.clear
+                            .frame(height: 7)
+                            .contentShape(Rectangle())
+                            .onHover { hovering in
+                                if hovering {
+                                    NSCursor.resizeUpDown.push()
+                                } else {
+                                    NSCursor.pop()
+                                }
+                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                    .onChanged { value in
+                                        if layoutState.dragStartHeight == nil {
+                                            layoutState.dragStartHeight = layoutState.videoHeight
+                                        }
+                                        let proposed = (layoutState.dragStartHeight ?? 320) + value.translation.height
+                                        layoutState.videoHeight = min(max(proposed, 180), 680)
+                                    }
+                                    .onEnded { _ in
+                                        layoutState.dragStartHeight = nil
+                                    }
+                            )
+                    }
+                    .frame(height: 7)
 
                     EncodeSettingsPanel(dvd: $dvd, selectedTitle: selectedTitleBinding)
                         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
