@@ -21,6 +21,7 @@ final class MPVPlayerController: ObservableObject {
     private var lastLoadedURI: String?
     private var pendingResumeTime: Double?
     private var needsReloadOnRenderAttach = false
+    private var previewStopAtSeconds: Double?
 
     /// Called by `MPVOpenGLLayer` so `shutdown()` frees `mpv_render_context` BEFORE `mpv_terminate_destroy`.
     var onBeforeShutdown: (() -> Void)?
@@ -103,6 +104,7 @@ final class MPVPlayerController: ObservableObject {
         let uri = sourceFilePath ?? "vobsmith://\(titleIndex)?path=\(dvdDevicePath)"
         lastLoadedURI = uri
         pendingResumeTime = nil
+        previewStopAtSeconds = nil
         needsReloadOnRenderAttach = false
 
         var pauseFlag: Int32 = autoPlay ? 0 : 1
@@ -144,17 +146,30 @@ final class MPVPlayerController: ObservableObject {
 
     func seek(to seconds: Double) {
         guard mpv != nil else { return }
+        previewStopAtSeconds = nil
         let clamped = max(0, seconds)
         commandAsync(["seek", String(format: "%.3f", clamped), "absolute"])
     }
 
+    /// Seeks to `start`, begins playback, and automatically pauses when `currentTime` reaches `end`.
+    func previewClip(start: Double, end: Double) {
+        guard let mpv else { return }
+        let clampedStart = max(0, start)
+        previewStopAtSeconds = max(clampedStart + 0.2, end)
+        commandAsync(["seek", String(format: "%.3f", clampedStart), "absolute"])
+        var pauseFlag: Int32 = 0
+        mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag)
+    }
+
     func seekRelative(_ delta: Double) {
         guard mpv != nil else { return }
+        previewStopAtSeconds = nil
         commandAsync(["seek", String(format: "%.3f", delta), "relative"])
     }
 
     func stepFrame(forward: Bool) {
         guard mpv != nil else { return }
+        previewStopAtSeconds = nil
         commandAsync([forward ? "frame-step" : "frame-back-step"])
     }
 
@@ -303,6 +318,10 @@ final class MPVPlayerController: ObservableObject {
                     if prop.format == MPV_FORMAT_DOUBLE, let val = prop.data?.assumingMemoryBound(to: Double.self).pointee {
                         Task { @MainActor in
                             self.currentTime = val
+                            if let stopAt = self.previewStopAtSeconds, val >= stopAt - 0.05 {
+                                self.previewStopAtSeconds = nil
+                                self.pause()
+                            }
                         }
                     }
                 case .duration:

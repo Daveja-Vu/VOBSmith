@@ -137,9 +137,14 @@ struct SceneDetector {
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let minDurStr = String(format: "%.2f", mode.minBlackDuration)
-                let vf = "setpts=PTS-STARTPTS,scale=320:-2,blackdetect=d=\(minDurStr):pic_th=0.95:pix_th=0.10"
+                let sampleFps: Int = {
+                    if mode.minBlackDuration <= 0.25 { return 8 }
+                    if mode.minBlackDuration <= 0.50 { return 5 }
+                    return 4
+                }()
+                let vf = "setpts=PTS-STARTPTS,fps=\(sampleFps),scale=160:-2:flags=fast_bilinear,blackdetect=d=\(minDurStr):pic_th=0.95:pix_th=0.10"
 
-                var args: [String] = ["-hide_banner"]
+                var args: [String] = ["-hide_banner", "-threads", "0", "-skip_frame", "noref"]
                 if let filePath = sourceFilePath {
                     args += ["-i", filePath]
                 } else {

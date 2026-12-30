@@ -145,6 +145,17 @@ struct AppSettingsView: View {
             }
 
             Section("Output Defaults") {
+                Picker("Default Mode", selection: $appState.defaultSettings.processingMode) {
+                    ForEach(ProcessingMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if appState.defaultSettings.processingMode == .remux {
+                    Toggle("Include Subtitles (VobSub) in Remux", isOn: $appState.defaultSettings.remuxIncludeSubtitles)
+                }
+
                 LabeledContent("Output Folder") {
                     HStack(spacing: 8) {
                         Text(appState.defaultSettings.outputDirectoryPath)

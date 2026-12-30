@@ -649,6 +649,36 @@ final class AppState: ObservableObject {
         }
     }
 
+    func splitClipAtPlayhead(clipID: UUID, in titleID: UUID, dvdID: UUID) {
+        guard let dIdx = sources.firstIndex(where: { $0.id == dvdID }),
+              let tIdx = sources[dIdx].titles.firstIndex(where: { $0.id == titleID }),
+              let cIdx = sources[dIdx].titles[tIdx].savedClips.firstIndex(where: { $0.id == clipID }) else { return }
+
+        let clip = sources[dIdx].titles[tIdx].savedClips[cIdx]
+        let splitTime = player.currentTime
+        guard splitTime > clip.startSeconds + 1.0 && splitTime < clip.endSeconds - 1.0 else {
+            showStatusBanner("Move the playhead inside the clip (at least 1s from its edges) to split it.")
+            return
+        }
+
+        let nextColor = (sources[dIdx].titles[tIdx].savedClips.map(\.colorIndex).max() ?? -1) + 1
+        let secondHalf = ClipRange(
+            startSeconds: splitTime,
+            endSeconds: clip.endSeconds,
+            customName: "",
+            colorIndex: nextColor
+        )
+        sources[dIdx].titles[tIdx].savedClips[cIdx].endSeconds = splitTime
+        sources[dIdx].titles[tIdx].savedClips.insert(secondHalf, at: cIdx + 1)
+
+        if editingClipID == clipID {
+            editingClipID = nil
+            sources[dIdx].titles[tIdx].clipStartSeconds = nil
+            sources[dIdx].titles[tIdx].clipEndSeconds = nil
+        }
+        showStatusBanner("Split clip at \(DVDChapter.formatTime(splitTime)).")
+    }
+
     func prepareMergeSession(for dvd: DVDSource, titles: [DVDTitle]) {
         flushPendingTextFieldEdits()
         let latestDVD = sources.first(where: { $0.id == dvd.id }) ?? dvd

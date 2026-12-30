@@ -277,7 +277,7 @@ struct EncodeSettingsPanel: View {
                             .foregroundStyle(.secondary)
                         }
 
-                        Text("Click timestamp to jump • Pencil: edit In/Out • Link: merge with next")
+                        Text("Click time to preview clip • Pencil: edit In/Out • Scissors: split at playhead • Link: merge with next")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
 
@@ -305,6 +305,9 @@ struct EncodeSettingsPanel: View {
                                     } else {
                                         appState.beginEditingClip(clip, in: t.id, dvdID: dvd.id)
                                     }
+                                },
+                                onSplitAtPlayhead: {
+                                    appState.splitClipAtPlayhead(clipID: clip.id, in: t.id, dvdID: dvd.id)
                                 },
                                 onMergeWithNext: {
                                     appState.mergeClipWithNext(clipID: clip.id, in: t.id, dvdID: dvd.id)
@@ -756,12 +759,14 @@ private struct SavedClipRow: View {
     let prompt: String
     let nameBinding: Binding<String>
     let onToggleEdit: () -> Void
+    let onSplitAtPlayhead: () -> Void
     let onMergeWithNext: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
         let clipColor: Color = isBeingEdited ? .orange : ClipColorPalette.color(at: clip.colorIndex)
         let isPlayingHere = player.isLoaded && player.currentTime >= clip.startSeconds && player.currentTime <= clip.endSeconds
+        let canSplitHere = player.isLoaded && player.currentTime > clip.startSeconds + 1.0 && player.currentTime < clip.endSeconds - 1.0
 
         HStack(spacing: 6) {
             if isPlayingHere {
@@ -777,14 +782,14 @@ private struct SavedClipRow: View {
             }
 
             Button {
-                player.seek(to: clip.startSeconds)
+                player.previewClip(start: clip.startSeconds, end: clip.endSeconds)
             } label: {
                 Text("\(DVDChapter.formatTime(clip.startSeconds))–\(DVDChapter.formatTime(clip.endSeconds))")
                     .font(.caption.monospacedDigit().weight(isPlayingHere ? .bold : .medium))
                     .foregroundStyle(clipColor)
             }
             .buttonStyle(.plain)
-            .help("Jump preview to clip start")
+            .help("Preview this clip (auto-pauses at end)")
 
             DebouncedTextField(
                 commitKey: "clipName-\(clip.id.uuidString)",
@@ -804,6 +809,17 @@ private struct SavedClipRow: View {
             }
             .buttonStyle(.borderless)
             .help(isBeingEdited ? "Cancel editing this clip" : "Adjust this clip's In/Out points on the timeline")
+
+            Button(action: onSplitAtPlayhead) {
+                Image(systemName: "scissors")
+                    .font(.caption)
+                    .foregroundStyle(canSplitHere ? Color.accentColor : Color.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canSplitHere)
+            .help("Split this clip into two at the current playhead position")
 
             if !isLast {
                 Button(action: onMergeWithNext) {

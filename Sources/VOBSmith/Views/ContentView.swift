@@ -271,10 +271,35 @@ struct ContentView: View {
 
 @MainActor
 private final class DVDWorkspaceLayoutState: ObservableObject {
-    @Published var titleListWidth: CGFloat = 330
+    private static let titleListWidthKey = "VOBSmith.TitleListWidth"
+    private static let videoHeightKey = "VOBSmith.VideoPreviewHeight"
+
+    @Published var titleListWidth: CGFloat
     var dragStartWidth: CGFloat?
-    @Published var videoHeight: CGFloat = 320
+    @Published var videoHeight: CGFloat
     var dragStartHeight: CGFloat?
+
+    init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.titleListWidthKey) != nil {
+            self.titleListWidth = min(max(CGFloat(defaults.double(forKey: Self.titleListWidthKey)), 260), 540)
+        } else {
+            self.titleListWidth = 330
+        }
+        if defaults.object(forKey: Self.videoHeightKey) != nil {
+            self.videoHeight = min(max(CGFloat(defaults.double(forKey: Self.videoHeightKey)), 180), 680)
+        } else {
+            self.videoHeight = 320
+        }
+    }
+
+    func saveTitleListWidth() {
+        UserDefaults.standard.set(Double(titleListWidth), forKey: Self.titleListWidthKey)
+    }
+
+    func saveVideoHeight() {
+        UserDefaults.standard.set(Double(videoHeight), forKey: Self.videoHeightKey)
+    }
 }
 
 struct DVDWorkspaceView: View {
@@ -334,6 +359,7 @@ struct DVDWorkspaceView: View {
                                 }
                                 .onEnded { _ in
                                     layoutState.dragStartWidth = nil
+                                    layoutState.saveTitleListWidth()
                                 }
                         )
                 }
@@ -417,6 +443,7 @@ struct DVDWorkspaceView: View {
                                     }
                                     .onEnded { _ in
                                         layoutState.dragStartHeight = nil
+                                        layoutState.saveVideoHeight()
                                     }
                             )
                     }
